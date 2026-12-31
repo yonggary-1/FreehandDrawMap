@@ -1,0 +1,392 @@
+/* 화면과 펜 입력. 지도를 만드는 일은 전부 core.js 가 한다. */
+{
+  const $ = id => document.getElementById(id), KEY = 'drawmap.doc.v1', MAXC = 200;
+  const N = 10, LODS = [12, 25, 50, 100], BUDGET = 40e6;   // 구역 한 변의 칸 수, 칸당 픽셀 단계, 보관할 그림의 총 픽셀
+  const TER = MapCore.TERRAINS, terOf = id => TER.find(t => t.id === id);
+  const view = $('view'), vx = view.getContext('2d');
+  let doc, past = [], future = [], ver = 0, pending = [], cam = { x: 0, y: 0, z: 1 }, dpr = 1;   // cam: 칸 좌표 (0,0) 이 놓이는 화면 위치와 배율
+  let tool = 'area', terrain = 'water', snap = false, widths = { band: 1.5, erase: 1.2 }, show = { grid: true, cells: false, walls: false, trees: true };
+  const ox = () => doc.ox || 0, oy = () => doc.oy || 0;
+
+  // ------------------------------------------------ 워커 묶음: 구역을 나눠 계산한다
+  const pool = []; let jobId = 0, sent = new Set();
+  const syncMsg = (add, reset) => { const { strokes, ...meta } = doc; return { v: ver, sync: { reset, add, ids: strokes.map(s => s.id), meta } }; };
+  function makePool() {
+    const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+    for (let i = 0; i < n; i++) {
+      const s = { i, job: null }; let w; try { w = new Worker('core.js'); } catch (e) { w = null; }
+      const local = () => { s.local = true; const h = MapWorker(m => done(s, m)); s.w = { postMessage: m => setTimeout(() => h(m), 0) }; if (doc) s.w.postMessage(syncMsg(doc.strokes, true)); };
+      if (w) { s.w = w; w.onmessage = m => done(s, m.data); w.onerror = e => { e.preventDefault(); if (s.local) { console.error(e.message); return; } w.terminate(); const j = s.job; local(); if (j) s.w.postMessage(j.msg); }; } else local();
+      pool.push(s); if (!w) break;
+    }
+  }
+  function done(s, m) { const j = s.job; if (!j || j.id !== m.job) return; s.job = null; j.end(m); pump(); }
+  function give(s, msg, tag, end) { const id = ++jobId; s.job = { id, msg: { ...msg, job: id }, tag, end }; s.w.postMessage(s.job.msg); }
+
+  // ------------------------------------------------ 구역 그림 보관소
+  const chunks = new Map(); let base = 0, clock = 0, peak = 0;   // 구역: { i, j, need(필요한 문서 판), img: { 배율: {v, g, c, used} }, info, iv }
+  function chunk(i, j) { const k = i + ',' + j; let c = chunks.get(k); if (!c) chunks.set(k, c = { k, i, j, need: base, img: {}, info: null, iv: -1 }); return c; }
+  function* span(x0, y0, x1, y1) { for (let j = Math.floor(y0 / N); j * N < y1; j++) for (let i = Math.floor(x0 / N); i * N < x1; i++) yield chunk(i, j); }
+  const allChunks = () => [...span(ox(), oy(), ox() + doc.cols, oy() + doc.rows)];
+  function visible() { const r = view.getBoundingClientRect(), z = cam.z, x0 = Math.max(ox(), -cam.x / z), y0 = Math.max(oy(), -cam.y / z), x1 = Math.min(ox() + doc.cols, (r.width - cam.x) / z), y1 = Math.min(oy() + doc.rows, (r.height - cam.y) / z); return x1 > x0 && y1 > y0 ? [...span(x0, y0, x1, y1)] : []; }
+  const lod = () => LODS.find(S => S >= cam.z * dpr * .7) || 100;
+  const fresh = (c, S) => c.img[S] && c.img[S].v >= c.need;
+  function best(c) { let b = null; for (const S of LODS) { const m = c.img[S]; if (m && (!b || (m.v >= c.need) >= (b.v >= c.need))) b = m; } return b; }   // 최신 판 우선, 그다음 선명한 것
+  function toCanvas(px, W) { const c = document.createElement('canvas'); c.width = c.height = W; c.getContext('2d').putImageData(new ImageData(px, W, W), 0, 0); return c; }
+  function drop(m) { for (const c of [m.g, m.c]) if (c) c.width = c.height = 0; }
+  function store(c, S, m) { if (c.img[S]) drop(c.img[S]); const W = N * S; c.img[S] = { v: m.v, S, g: toCanvas(m.ground, W), c: m.canopy && toCanvas(m.canopy, W), used: clock }; for (const q of LODS) if (q !== S && c.img[q] && c.img[q].v < c.need && fresh(c, S)) { drop(c.img[q]); delete c.img[q]; } }
+  function trim() {
+    let sum = 0; const list = []; for (const c of chunks.values()) for (const S of LODS) { const m = c.img[S]; if (!m || S === LODS[0]) continue; const n = (N * S) ** 2 * (m.c ? 2 : 1); sum += n; if (m.used < clock) list.push([m.used, n, c, S]); }
+    if (sum <= BUDGET) return; list.sort((a, b) => a[0] - b[0]); for (const [, n, c, S] of list) { drop(c.img[S]); delete c.img[S]; if ((sum -= n) <= BUDGET) break; }
+  }
+  // 할 일 고르기: 보이는 곳을 흐리게 먼저, 그다음 선명하게, 남는 시간에 전체 미리보기
+  let extra = [], wantInfo = false;
+  function plan() {
+    const S = lod(), r = view.getBoundingClientRect(), mx = (r.width / 2 - cam.x) / cam.z / N - .5, my = (r.height / 2 - cam.y) / cam.z / N - .5, near = c => Math.hypot(c.i - mx, c.j - my), out = [];
+    if (extra.length) return extra;
+    const vis = visible().sort((a, b) => near(a) - near(b));
+    if (S > 25) for (const c of vis) if (!LODS.some(q => fresh(c, q))) out.push({ c, S: 25 });
+    for (const c of vis) if (!fresh(c, S)) out.push({ c, S });
+    if (wantInfo) for (const c of allChunks()) if (c.iv < c.need) out.push({ c, info: true });
+    if (!out.length) for (const c of allChunks()) if (!fresh(c, LODS[0])) out.push({ c, S: LODS[0], quiet: true });
+    return out;
+  }
+  function pump() {
+    const jobs = doc ? plan() : [], tags = new Set(pool.map(s => s.job && s.job.tag)); let loud = 0;
+    const rest = jobs.filter(q => !tags.has(q.tag ??= q.info ? 'i' + q.c.k : q.c.k + '@' + q.S));
+    for (const s of pool) {
+      if (s.job || !rest.length) continue;
+      let k = rest.findIndex(q => q.c && ((q.c.i * 7 + q.c.j * 13) % pool.length + pool.length) % pool.length === s.i); if (k < 0 || k > 12) k = 0;   // 같은 구역은 되도록 같은 워커가(계산을 다시 쓰도록)
+      const q = rest.splice(k, 1)[0];
+      if (q.run) { q.run(s); continue; }
+      const c = q.c, a = { x: c.i * N, y: c.j * N, n: N, need: c.need };
+      if (q.info) give(s, { survey: a }, q.tag, m => { if (m.v >= c.need) { c.info = m.survey; c.iv = m.v; } });
+      else give(s, { tile: { ...a, S: q.S } }, q.tag, m => { if (m.v >= c.need) { store(c, q.S, m); paint(); } });
+      s.job.quiet = q.quiet;
+    }
+    for (const q of rest) if (!q.quiet) loud++; for (const s of pool) if (s.job && !s.job.quiet) loud++;
+    if (!jobs.some(q => !q.quiet)) { loud = 0; if (!jobs.length || jobs[0].quiet) { if (pending.length) { pending = []; paint(); } } }
+    peak = loud ? Math.max(peak, loud) : 0; $('busy').style.width = loud ? Math.max(4, 100 * (1 - loud / peak)) + '%' : '0';
+    if (wantInfo && !allChunks().some(c => c.iv < c.need)) finishInfo();
+  }
+
+  // 칸 판정·벽·영역: 필요할 때만, 바뀐 구역만 다시 조사해서 합친다
+  let info = null, infoWait = [], finishing = 0;
+  function finishInfo() {
+    if (finishing === ver) return; const s = pool.find(q => !q.job); if (!s) return; finishing = ver; const v = ver;
+    give(s, { finish: { S: 100, parts: allChunks().map(c => c.info) } }, 'finish', m => { finishing = 0; if (v !== ver) return; info = m.finish; wantInfo = false; const w = infoWait; infoWait = []; w.forEach(f => f(info)); paint(); });
+  }
+  const needInfo = () => info ? Promise.resolve(info) : new Promise(ok => { infoWait.push(ok); wantInfo = true; pump(); });
+  const refreshInfo = () => { if ((show.cells || show.walls || infoWait.length) && !info) { wantInfo = true; } };
+
+  // ------------------------------------------------ 문서 바꾸기
+  function bounds(s) { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; for (const p of s.pts) { a = Math.min(a, p[0]); b = Math.min(b, p[1]); c = Math.max(c, p[0]); d = Math.max(d, p[1]); } const m = 3 + (s.width || 0) * .8; return [a - m, b - m, c + m, d + m]; }
+  function setDoc(next, reset) {
+    const prev = doc; doc = next; ver++; info = null;
+    const all = reset || !prev || prev.base !== doc.base || prev.seed !== doc.seed || prev.density !== doc.density;
+    if (reset) { for (const c of chunks.values()) for (const S of LODS) if (c.img[S]) drop(c.img[S]); chunks.clear(); sent = new Set(); }
+    if (all) { base = ver; for (const c of chunks.values()) c.need = ver; }
+    else { const A = new Set(prev.strokes), B = new Set(doc.strokes); for (const s of [...prev.strokes.filter(s => !B.has(s)), ...doc.strokes.filter(s => !A.has(s))]) for (const c of span(...bounds(s))) c.need = ver; }
+    const add = doc.strokes.filter(s => !sent.has(s.id)); add.forEach(s => sent.add(s.id)); const msg = syncMsg(add, !!reset); pool.forEach(s => s.w.postMessage(msg));
+    if (!prev || reset || prev.cols !== doc.cols || prev.rows !== doc.rows || prev.ox !== doc.ox || prev.oy !== doc.oy) fit();
+    $('title').textContent = doc.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
+    const big = Math.max(doc.cols, doc.rows) > 60; $('width').max = big ? 15 : 5;
+    try { localStorage.setItem(KEY, JSON.stringify(doc)); } catch (e) { /* 저장 공간을 못 쓰면 그냥 진행 */ }
+    window.claude?.hot?.snapshot?.(() => ({ doc })); refreshInfo(); pump(); paint();
+  }
+  let edited = () => {};             // 서버에 연결되면 자동 저장으로 바뀐다
+  function commit(next) { if (!next.uid) next = { ...next, uid: uid() }; past.push(doc); if (past.length > 200) past.shift(); future = []; setDoc(next); edited(); }
+  function undo() { if (!past.length) return; const b = past.pop(); future.push(doc); pending = []; setDoc(b, b.uid !== doc.uid && !!b.uid && !!doc.uid); edited(); }
+  function redo() { if (!future.length) return; const b = future.pop(); past.push(doc); setDoc(b, b.uid !== doc.uid && !!b.uid && !!doc.uid); edited(); }
+  function load(d) { const seen = new Set(); d = { ...d, strokes: d.strokes.map(s => { const q = s.id === undefined || seen.has(String(s.id)) ? { ...s, id: uid() } : s; seen.add(String(q.id)); return q; }) }; past = []; future = []; pending = []; setDoc(d, true); }
+  const size = n => Number.isInteger(n) && n >= 6 && n <= MAXC, whole = n => n === undefined || (Number.isInteger(n) && Math.abs(n) <= 1e5);
+  function valid(d) { return d && d.v === 1 && size(d.cols) && size(d.rows) && whole(d.ox) && whole(d.oy) && terOf(d.base) && Array.isArray(d.strokes) && d.strokes.every(s => Array.isArray(s.pts) && s.pts.length && s.pts.every(p => p.every(Number.isFinite))); }
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  // ------------------------------------------------ 화면 그리기
+  let raf = 0, cur = null;
+  function paint() { if (!raf) raf = requestAnimationFrame(draw); }
+  function moved() { paint(); if (!settleT) settleT = setTimeout(() => { settleT = 0; pump(); }, 120); }
+  let settleT = 0;
+  function fit() { const r = view.getBoundingClientRect(), z = Math.min((r.width - 24) / doc.cols, (r.height - 24) / doc.rows); cam = { z, x: (r.width - doc.cols * z) / 2 - ox() * z, y: (r.height - doc.rows * z) / 2 - oy() * z }; moved(); }
+  function trace(pts, close) { vx.beginPath(); pts.forEach((p, i) => i ? vx.lineTo(p[0], p[1]) : vx.moveTo(p[0], p[1])); if (close) vx.closePath(); }
+  function ink(s, live) {            // 아직 채워지지 않은 선의 미리보기
+    const c = s.tool === 'wall' ? '#d9d2c4' : s.tool === 'door' ? '#c98246' : (terOf(s.terrain) || terOf(doc.base)).color;
+    vx.lineCap = vx.lineJoin = 'round'; vx.strokeStyle = vx.fillStyle = c;
+    if (s.tool === 'area') { trace(s.pts, true); vx.globalAlpha = .45; vx.fill(); vx.globalAlpha = 1; vx.lineWidth = 3 / cam.z; vx.strokeStyle = '#fff'; trace(s.pts, !live); vx.stroke(); vx.strokeStyle = c; vx.lineWidth = 1.5 / cam.z; vx.stroke(); }
+    else if (s.tool === 'wall') { trace(s.pts); vx.lineWidth = .25; vx.stroke(); }
+    else if (s.tool === 'door') { trace([s.pts[0], s.pts[s.pts.length - 1]]); vx.lineWidth = .25; vx.stroke(); }
+    else { vx.globalAlpha = .6; vx.beginPath(); const q = s.pts; for (let i = 0; i < q.length; i++) { const a = q[i], b = q[i + 1] || a; vx.beginPath(); vx.moveTo(a[0], a[1]); vx.lineTo(b[0] + 1e-4, b[1]); vx.lineWidth = s.width * (a[2] + b[2]) / 2; vx.globalAlpha = 1; vx.stroke(); } vx.globalAlpha = 1; }
+  }
+  function draw() {
+    raf = 0; clock++; const w = view.width, h = view.height, z = cam.z, k = dpr * z, X0 = ox(), Y0 = oy(), X1 = X0 + doc.cols, Y1 = Y0 + doc.rows, vis = visible();
+    const sx = x => Math.round(dpr * cam.x + x * k), sy = y => Math.round(dpr * cam.y + y * k);
+    vx.setTransform(1, 0, 0, 1, 0, 0); vx.clearRect(0, 0, w, h); vx.imageSmoothingQuality = 'high';
+    vx.save(); vx.beginPath(); vx.rect(sx(X0), sy(Y0), sx(X1) - sx(X0), sy(Y1) - sy(Y0)); vx.clip(); vx.fillStyle = terOf(doc.base).color; vx.fillRect(0, 0, w, h);
+    for (const c of vis) {           // 구역 경계는 기기 픽셀에 맞춰 틈이 보이지 않게
+      const m = best(c); if (!m) continue; m.used = clock; const x = sx(c.i * N), y = sy(c.j * N), W = sx(c.i * N + N) - x, H = sy(c.j * N + N) - y;
+      vx.drawImage(m.g, x, y, W, H); if (m.c && show.trees) vx.drawImage(m.c, x, y, W, H);
+    }
+    vx.setTransform(k, 0, 0, k, dpr * cam.x, dpr * cam.y);
+    const r = view.getBoundingClientRect(), a = Math.max(X0, Math.floor(-cam.x / z)), b = Math.max(Y0, Math.floor(-cam.y / z)), c2 = Math.min(X1, Math.ceil((r.width - cam.x) / z)), d2 = Math.min(Y1, Math.ceil((r.height - cam.y) / z));
+    if (show.cells && info) { vx.font = '600 .24px "IBM Plex Sans KR","Malgun Gothic",sans-serif'; vx.textAlign = 'center'; vx.textBaseline = 'middle';
+      for (let y = b; y < d2; y++) for (let x = a; x < c2; x++) { const t = TER[info.cells[(y - Y0) * doc.cols + x - X0]]; vx.globalAlpha = .62; vx.fillStyle = t.color; vx.fillRect(x, y, 1, 1); if (z > 34 && t.id !== doc.base) { vx.globalAlpha = 1; vx.fillStyle = /snow|sand|dirt|grass|floor/.test(t.id) ? '#1a1a14' : '#fff'; vx.fillText(t.name, x + .5, y + .5); } } vx.globalAlpha = 1; }
+    if (show.grid) { const g = z > 7 ? 1 : 10; vx.beginPath(); for (let x = Math.ceil((a - X0) / g) * g + X0; x <= c2; x += g) { vx.moveTo(x, b); vx.lineTo(x, d2); } for (let y = Math.ceil((b - Y0) / g) * g + Y0; y <= d2; y += g) { vx.moveTo(a, y); vx.lineTo(c2, y); } vx.strokeStyle = '#0a120f59'; vx.lineWidth = 1 / z; vx.stroke(); }
+    if (pending.length) {            // 아직 안 채워진 구역에서만 미리보기를 보여 준다
+      vx.save(); vx.beginPath(); vx.rect(0, 0, 0, 0); for (const c of vis) if (!LODS.some(S => fresh(c, S))) vx.rect(c.i * N, c.j * N, N, N); vx.clip(); pending.forEach(s => ink(s)); vx.restore();
+    }
+    if (cur) ink(cur, true);
+    if (show.walls && info) { for (const d of [0, 1]) { vx.beginPath(); for (const q of info.walls) if (q.door === d) { vx.moveTo(q.c[0] / 100 + X0, q.c[1] / 100 + Y0); vx.lineTo(q.c[2] / 100 + X0, q.c[3] / 100 + Y0); } vx.strokeStyle = d ? '#ff5bd0' : '#ffe94a'; vx.lineWidth = 3 / z; vx.stroke(); } }
+    vx.restore(); trim();
+  }
+  function resize() { const r = view.getBoundingClientRect(), old = dpr; dpr = Math.min(3, window.devicePixelRatio || 1); const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr); if (view.width !== W || view.height !== H || old !== dpr) { view.width = W; view.height = H; } if (doc) moved(); }
+
+  // ------------------------------------------------ 펜·손가락·마우스
+  const ptr = new Map(); let penSeen = false, pinch = null, tap = null, space = false;
+  const at = e => { const r = view.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const world = p => [(p[0] - cam.x) / cam.z, (p[1] - cam.y) / cam.z];
+  const press = e => e.pointerType === 'pen' ? Math.min(1.5, .55 + .9 * (e.pressure || .5)) : 1;
+  function add(e) { const [x, y] = world(at(e)), q = cur.pts[cur.pts.length - 1], p = [+x.toFixed(3), +y.toFixed(3), +press(e).toFixed(2)]; if (!q || Math.hypot(q[0] - p[0], q[1] - p[1]) > 1.2 / cam.z) cur.pts.push(p); }
+  function begin(e) { cur = { id: uid(), tool: tool === 'erase' ? 'band' : tool, pts: [] }; if (tool === 'area' || tool === 'band') cur.terrain = terrain; if (tool === 'band' || tool === 'erase') cur.width = widths[tool]; if (snap && tool !== 'erase') cur.snap = true; cur.erase = tool === 'erase'; cur.by = e.pointerId; add(e); }
+  function finish() {
+    const s = cur; cur = null; if (!s) return; const erase = s.erase; delete s.erase; delete s.by;
+    let len = 0; for (let i = 1; i < s.pts.length; i++) len += Math.hypot(s.pts[i][0] - s.pts[i - 1][0], s.pts[i][1] - s.pts[i - 1][1]);
+    if (s.tool !== 'band' && len < .3) { paint(); return; }
+    let keep = doc.strokes;
+    if (erase) keep = keep.filter(o => { if (o.tool !== 'wall' && o.tool !== 'door') return true; const p = MapCore.wallPath(o); return !s.pts.some(q => p.some((b, i) => i && MapCore.segDist(q[0], q[1], p[i - 1], b) < s.width / 2 + .1)); });
+    if ((s.tool === 'wall' || s.tool === 'door') && MapCore.wallPath(s).length < 2) { paint(); return; }
+    pending.push(s); commit({ ...doc, strokes: [...keep, s] }); $('hint').hidden = true;
+  }
+  function zoomAt(p, k) { const z = Math.max(1.5, Math.min(260, cam.z * k)); k = z / cam.z; cam = { z, x: p[0] - (p[0] - cam.x) * k, y: p[1] - (p[1] - cam.y) * k }; moved(); }
+  view.addEventListener('pointerdown', e => {
+    e.preventDefault(); try { view.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ }
+    if (e.pointerType === 'pen') penSeen = true;
+    ptr.set(e.pointerId, { p: at(e), type: e.pointerType });
+    const fingers = [...ptr.values()].filter(q => q.type === 'touch');
+    if (e.pointerType === 'touch') {
+      if (cur && ptr.get(cur.by)?.type === 'pen') return;              // 펜을 쓰는 동안 닿은 손바닥
+      if (fingers.length === 2) { cur = null; tap = { t: performance.now(), move: 0 }; pinch = null; paint(); return; }
+      if (fingers.length > 2 || penSeen) return;                       // 펜을 쓴 뒤에는 한 손가락 = 이동
+      begin(e);
+    } else if (e.button === 0 && !space) begin(e);
+    paint();
+  });
+  view.addEventListener('pointermove', e => {
+    const o = ptr.get(e.pointerId); if (!o) return; e.preventDefault(); const p = at(e);
+    if (cur && cur.by === e.pointerId) { const list = e.getCoalescedEvents ? e.getCoalescedEvents() : []; (list.length ? list : [e]).forEach(add); o.p = p; paint(); return; }
+    const penBusy = cur && ptr.get(cur.by)?.type === 'pen'; if (o.type === 'touch' && penBusy) { o.p = p; return; }
+    const f = [...ptr.values()].filter(q => q.type === 'touch');
+    if (o.type === 'touch' && f.length === 2) {
+      const before = [f[0].p, f[1].p]; if (tap) tap.move += Math.hypot(p[0] - o.p[0], p[1] - o.p[1]); o.p = p; const m0 = [(before[0][0] + before[1][0]) / 2, (before[0][1] + before[1][1]) / 2], d0 = Math.hypot(before[0][0] - before[1][0], before[0][1] - before[1][1]);
+      const m1 = [(f[0].p[0] + f[1].p[0]) / 2, (f[0].p[1] + f[1].p[1]) / 2], d1 = Math.hypot(f[0].p[0] - f[1].p[0], f[0].p[1] - f[1].p[1]);
+      cam.x += m1[0] - m0[0]; cam.y += m1[1] - m0[1]; if (d0 > 8) zoomAt(m1, d1 / d0); moved(); return;
+    }
+    if (!cur) { cam.x += p[0] - o.p[0]; cam.y += p[1] - o.p[1]; moved(); } o.p = p;
+  });
+  function up(e) {
+    const o = ptr.get(e.pointerId); if (!o) return; ptr.delete(e.pointerId);
+    if (cur && cur.by === e.pointerId) { if (e.type === 'pointercancel') { cur = null; paint(); } else finish(); }
+    if (tap && o.type === 'touch') { if (![...ptr.values()].some(q => q.type === 'touch')) { if (performance.now() - tap.t < 280 && tap.move < 14) undo(); tap = null; } }
+  }
+  view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+  for (const t of ['touchstart', 'touchmove', 'gesturestart']) view.addEventListener(t, e => e.preventDefault(), { passive: false });   // iPad 의 글씨 인식·확대 방지
+  view.addEventListener('contextmenu', e => e.preventDefault());
+  view.addEventListener('wheel', e => { e.preventDefault(); if (e.ctrlKey || !e.shiftKey) zoomAt(at(e), Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015))); else { cam.x -= e.deltaY; moved(); } }, { passive: false });
+  addEventListener('keydown', e => {
+    if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
+    if (e.key === ' ') { space = true; e.preventDefault(); }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') { e.preventDefault(); redo(); }
+  });
+  addEventListener('keyup', e => { if (e.key === ' ') space = false; });
+
+  // ------------------------------------------------ 도구 막대
+  const pressed = (el, on) => el.setAttribute('aria-pressed', String(on));
+  function setTool(t) { tool = t; document.querySelectorAll('[data-tool]').forEach(b => pressed(b, b.dataset.tool === t)); const w = widths[t]; $('widthBox').hidden = !w; if (w) { $('width').value = w; $('widthOut').textContent = w.toFixed(1) + '칸'; } $('snap').disabled = t === 'erase'; }
+  function setTerrain(t) { terrain = t; document.querySelectorAll('#pal button').forEach(b => pressed(b, b.dataset.t === t)); if (tool !== 'area' && tool !== 'band') setTool('area'); }
+  TER.forEach(t => {
+    const b = document.createElement('button'), c = document.createElement('canvas'), W = 96, H = 80; b.dataset.t = t.id; c.width = W; c.height = H;
+    const f = MapCore.build({ cols: 6, rows: 6, base: t.id, seed: 5, density: 1.1, strokes: [] }), r = MapCore.render(f, 48, 60, W, H, 32), i = r.ground;
+    for (let k = 0; k < i.length; k += 4) { const a = r.canopy[k + 3] / 255; for (let q = 0; q < 3; q++) i[k + q] += (r.canopy[k + q] - i[k + q]) * a; }
+    c.getContext('2d').putImageData(new ImageData(i, W, H), 0, 0); b.append(c, t.name); b.onclick = () => setTerrain(t.id); $('pal').append(b);
+    for (const s of ['nBase', 'sBase']) $(s).add(new Option(t.name, t.id));
+  });
+  document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+  $('width').oninput = e => { widths[tool] = +e.target.value; $('widthOut').textContent = widths[tool].toFixed(1) + '칸'; };
+  $('snap').onclick = () => { snap = !snap; pressed($('snap'), snap); };
+  $('undo').onclick = undo; $('redo').onclick = redo; $('fit').onclick = fit;
+  for (const [id, k] of [['vGrid', 'grid'], ['vCells', 'cells'], ['vWalls', 'walls'], ['vTrees', 'trees']]) $(id).onclick = () => { show[k] = !show[k]; pressed($(id), show[k]); refreshInfo(); pump(); paint(); };
+
+  // ------------------------------------------------ 창
+  const num = (el, d) => Math.max(6, Math.min(MAXC, Math.round(+el.value) || d));
+  $('openNew').onclick = () => { $('dNew').returnValue = ''; $('dNew').showModal(); };
+  $('dNew').onclose = () => { if ($('dNew').returnValue !== 'ok') return; const old = doc; load({ v: 1, uid: uid(), name: $('nName').value.trim() || '새 지도', cols: num($('nCols'), 24), rows: num($('nRows'), 16), base: $('nBase').value, seed: Math.random() * 1e6 | 0, density: 1, strokes: [] }); past = [old]; $('undo').disabled = false; $('hint').hidden = true; edited(); };
+  $('openSet').onclick = () => { $('sName').value = doc.name; $('sBase').value = doc.base; $('sDen').value = doc.density; $('sCols').value = doc.cols; $('sRows').value = doc.rows; $('dSet').showModal(); };
+  $('resize').onclick = () => {      // 그림 좌표는 그대로 두고 지도 창만 옮긴다. 줄였다가 다시 늘리면 그린 것이 그대로 나온다
+    const cols = num($('sCols'), doc.cols), rows = num($('sRows'), doc.rows), a = $('sSide').value, k = a === 'all' ? .5 : a === 'lt' ? 1 : 0; $('sCols').value = cols; $('sRows').value = rows;
+    if (cols !== doc.cols || rows !== doc.rows) commit({ ...doc, cols, rows, ox: ox() - Math.floor((cols - doc.cols) * k), oy: oy() - Math.floor((rows - doc.rows) * k) });
+  };
+  document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => { [$('nCols').value, $('nRows').value] = b.dataset.size.split('x'); });
+  $('sName').onchange = e => commit({ ...doc, name: e.target.value.trim() || doc.name });
+  $('sBase').onchange = e => commit({ ...doc, base: e.target.value });
+  $('sDen').onchange = e => commit({ ...doc, density: +e.target.value });
+  $('reseed').onclick = () => commit({ ...doc, seed: Math.random() * 1e6 | 0 });
+
+  // ------------------------------------------------ 내보내기
+  const say = t => { $('outMsg').textContent = t; };
+  const blobOf = (c, type, q) => new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('그림을 만들지 못했습니다')), type, q));
+  const urlOf = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(b); });
+  const ios = /iP(ad|hone)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const perCell = limit => [100, 90, 80, 70, 60, 50, 45, 40, 35, 30, 25, 20, 15, 10].find(S => Math.max(doc.cols, doc.rows) * S <= limit) || 10;
+  const outS = () => perCell($('oQ').value === 'high' ? 12000 : 8000);
+  /** 지도의 한 부분(칸)을 S 배율로 그려 ground/canopy 캔버스로. 화면용 그림과 별개로 워커에 나눠 맡긴다 */
+  function piece(x, y, w, h, S, tick) {
+    const g = document.createElement('canvas'), c = document.createElement('canvas'); g.width = c.width = w * S; g.height = c.height = h * S; const G = g.getContext('2d'), C = c.getContext('2d'); let any = false, left = 0;
+    return new Promise(ok => {
+      for (let j = 0; j < h; j += N) for (let i = 0; i < w; i += N) {
+        left++; const q = { tag: `x${x + i},${y + j}@${S}`, run: s => { extra.splice(extra.indexOf(q), 1); give(s, { tile: { x: ox() + x + i, y: oy() + y + j, n: N, need: ver, S } }, q.tag, m => { const W = N * S; G.putImageData(new ImageData(m.ground, W, W), i * S, j * S); if (m.canopy) { any = true; C.putImageData(new ImageData(m.canopy, W, W), i * S, j * S); } tick?.(); if (!--left) ok({ g, c: any ? c : null }); }); } }; extra.push(q);
+      }
+      pump();
+    });
+  }
+  function splitAlpha(c) {           // 나무 윗부분: 색(JPEG)과 투명도(JPEG)로 나눠 PNG보다 훨씬 작게
+    const a = document.createElement('canvas'); a.width = c.width; a.height = c.height; const cx = c.getContext('2d'), ax = a.getContext('2d'), H = 512;
+    for (let y = 0; y < c.height; y += H) {
+      const h = Math.min(H, c.height - y), p = cx.getImageData(0, y, c.width, h), q = ax.createImageData(c.width, h), d = p.data, e = q.data; let r = 74, g = 104, b = 52;
+      for (let i = 0; i < d.length; i += 4) { const v = d[i + 3]; if (v > 40) { r = d[i]; g = d[i + 1]; b = d[i + 2]; } else { d[i] = r; d[i + 1] = g; d[i + 2] = b; } e[i] = e[i + 1] = e[i + 2] = v; d[i + 3] = e[i + 3] = 255; }
+      cx.putImageData(p, 0, y); ax.putImageData(q, 0, y);
+    }
+    return a;
+  }
+  /** Foundry용 묶음. 큰 지도는 4000픽셀 이하 조각으로 나눈다. put(이름, Blob) 이 조각을 처리하고 적어 둘 값을 돌려준다 */
+  async function pack(put, note) {
+    const d = doc, S = outS(), split = $('oTree').checked, inf = await needInfo(), k = S / 100, P = Math.max(1, Math.floor(4000 / (N * S))) * N, total = Math.ceil(d.cols / N) * Math.ceil(d.rows / N); let n = 0; const pieces = [];
+    for (let y = 0; y < d.rows; y += P) for (let x = 0; x < d.cols; x += P) {
+      const w = Math.min(P, d.cols - x), h = Math.min(P, d.rows - y), q = await piece(x, y, w, h, S, () => note?.(`그림을 만드는 중입니다. ${Math.round(++n / total * 100)}%`)); if (doc !== d) throw new Error('만드는 동안 지도가 바뀌었습니다. 다시 눌러 주세요.');
+      if (!split && q.c) q.g.getContext('2d').drawImage(q.c, 0, 0);
+      const t = { x: x * S, y: y * S, w: w * S, h: h * S, ground: await put(`${pieces.length}-ground.jpg`, await blobOf(q.g, 'image/jpeg', .92)) };
+      if (split && q.c) { const a = splitAlpha(q.c); t.color = await put(`${pieces.length}-color.jpg`, await blobOf(q.c, 'image/jpeg', .9)); t.alpha = await put(`${pieces.length}-alpha.jpg`, await blobOf(a, 'image/jpeg', .9)); a.width = 0; q.c.width = 0; }
+      q.g.width = 0; pieces.push(t);
+    }
+    return { format: 'drawmap-scene', version: 2, name: d.name, uid: d.uid || 'sample', cols: d.cols, rows: d.rows, gridSize: S, width: d.cols * S, height: d.rows * S, pieces,
+      walls: $('oWall').checked ? inf.walls.map(w => ({ c: w.c.map(v => Math.round(v * k)), door: w.door })).filter(w => w.c[0] !== w.c[2] || w.c[1] !== w.c[3]) : [], regions: $('oReg').checked ? inf.regions.map(r => ({ ...r, shapes: r.shapes.map(q => ({ ...q, points: q.points.map(v => Math.round(v * k)) })) })) : [], doc: d };
+  }
+  async function flat(limit, note) { // 한 장짜리 그림. 아이패드는 캔버스가 1,677만 픽셀까지라 그 안에서 가장 선명하게
+    let S = perCell(limit); if (ios) while (S > 5 && doc.cols * S * doc.rows * S > 16.7e6) S -= 5;
+    const total = Math.ceil(doc.cols / N) * Math.ceil(doc.rows / N); let n = 0; const q = await piece(0, 0, doc.cols, doc.rows, S, () => note(`그림을 만드는 중입니다. ${Math.round(++n / total * 100)}%`)); if (q.c) q.g.getContext('2d').drawImage(q.c, 0, 0); return q.g;
+  }
+  let dl = null; if (window.claude?.use) window.claude.use('downloads').then(d => { dl = d; }).catch(() => {});
+  async function save(name, blob) {
+    if (dl) { await dl.save({ filename: name, data: blob }); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  const fname = () => doc.name.replace(/[\\/:*?"<>|]+/g, '_');
+  async function run(btn, msg, fn) { btn.disabled = true; say(msg); try { say(await fn()); } catch (e) { say(e?.code === 'declined' ? '저장을 취소했습니다.' : '실패했습니다: ' + (e?.message || e)); } btn.disabled = false; }
+  async function outInfo() {
+    const S = outS(), t = `${doc.cols}×${doc.rows}칸, 칸당 ${S}픽셀, 그림 ${doc.cols * S}×${doc.rows * S}픽셀.`; $('outInfo').textContent = t + ' 벽을 계산하는 중입니다.';
+    if (srv.solo) { $('outInfo').textContent = t; return; }
+    const i = await needInfo(), d = i.walls.filter(w => w.door).length, n = i.walls.length - d; $('outInfo').textContent = `${t} 벽 ${n}개, 문 ${d}개, 지형 판정 ${i.regions.length}종.${n > 1500 ? ' 벽이 많아 Foundry가 느려질 수 있습니다.' : ''}`;
+  }
+  $('openOut').onclick = () => { say(''); $('dOut').showModal(); outInfo(); };
+  $('oQ').onchange = outInfo;
+  $('savePkg').onclick = e => run(e.target, '파일을 만드는 중입니다.', async () => { const p = await pack((name, b) => urlOf(b), say), { pieces, ...rest } = p, b = new Blob([JSON.stringify(rest).slice(0, -1), ',"pieces":[', ...pieces.flatMap((q, i) => [i ? ',' : '', JSON.stringify(q)]), ']}'], { type: 'application/json' }); await save(fname() + '.drawmap.json', b); return `저장했습니다 (${(b.size / 1048576).toFixed(1)}MB). Foundry 장면 탭의 '파일로 가져오기'로 여세요.`; });
+  $('saveImg').onclick = e => run(e.target, '그림을 만드는 중입니다.', async () => { const c = await flat($('oQ').value === 'high' ? 12000 : 8000, say), t = `${c.width}×${c.height}픽셀`; await save(fname() + '.jpg', await blobOf(c, 'image/jpeg', .92)); c.width = 0; return `그림을 저장했습니다. ${t}`; });
+  $('openPkg').onclick = () => $('file').click();
+  $('file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const j = JSON.parse(await f.text()), d = j.doc || j; if (!valid(d)) throw 0; load(d.uid ? d : { ...d, uid: uid() }); edited(); $('dOut').close(); $('hint').hidden = true; } catch (x) { say('이 앱에서 저장한 지도 파일이 아닙니다.'); } };
+
+  // ------------------------------------------------ 지도 서버 (없으면 이 기기에만 저장)
+  const srv = { on: false, token: null, revs: {}, timer: 0, busy: null };
+  const LS = { get(k, n) { try { return JSON.parse(localStorage.getItem('drawmap.' + k)) ?? n; } catch (e) { return n; } }, set(k, v) { try { localStorage.setItem('drawmap.' + k, JSON.stringify(v)); } catch (e) { /* 무시 */ } } };
+  const state = t => { $('state').textContent = t; };
+  async function api(path, method = 'GET', data) {
+    const raw = data instanceof Blob; let r; try { r = await fetch('api/' + path, { method, headers: { ...(srv.token && { Authorization: 'Bearer ' + srv.token }), ...(data && { 'Content-Type': raw ? data.type : 'application/json' }) }, body: raw ? data : data && JSON.stringify(data) }); }
+    catch (e) { throw Object.assign(new Error('서버에 연결할 수 없습니다.'), { code: 0 }); }
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || '서버 오류입니다.'), { code: r.status, rev: j.rev }); return j;
+  }
+  function askLogin(setup) {         // 맞을 때까지 창을 닫지 않는다. '나중에'를 누르면 이 기기에만 저장
+    return new Promise(ok => {
+      $('lTitle').textContent = setup ? '비밀번호 정하기' : '로그인'; $('lInfo').textContent = setup ? '이 서버를 처음 쓰는 것 같습니다. 8자 이상으로 정하세요. Foundry에서도 같은 비밀번호를 씁니다.' : '지도 서버의 비밀번호를 입력하세요.';
+      $('lPw').value = ''; $('lPw').autocomplete = setup ? 'new-password' : 'current-password'; $('lMsg').textContent = '';
+      const end = v => { $('lForm').onsubmit = $('lLater').onclick = null; $('dLogin').close(); ok(v); };
+      $('dLogin').oncancel = e => e.preventDefault(); $('lLater').onclick = () => end(false);
+      $('lForm').onsubmit = async e => { e.preventDefault(); try { srv.token = (await api('login', 'POST', { password: $('lPw').value })).token; LS.set('token', srv.token); end(true); } catch (x) { $('lMsg').textContent = x.message; } };
+      if (!$('dLogin').open) $('dLogin').showModal();
+    });
+  }
+  let asking = null;
+  async function call(...a) {        // 로그인이 풀렸으면 다시 로그인하고 한 번 더
+    try { return await api(...a); } catch (e) { if (e.code !== 401) throw e; asking ??= api('info').then(i => askLogin(i.setup)).finally(() => { asking = null; }); if (!await asking) throw new Error('로그인하지 않아 이 기기에만 저장했습니다.'); return api(...a); }
+  }
+  function thumb() {                 // 전체 미리보기가 준비됐을 때만 만든다. 큰 지도에서 저장이 늦어지지 않도록 기다리지 않는다
+    const all = allChunks(); if (!all.every(best)) return undefined; const k = 320 / Math.max(doc.cols, doc.rows), c = document.createElement('canvas'); c.width = Math.round(doc.cols * k); c.height = Math.round(doc.rows * k); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.setTransform(k, 0, 0, k, -ox() * k, -oy() * k);
+    for (const q of all) { const m = best(q); x.drawImage(m.g, q.i * N, q.j * N, N, N); if (m.c) x.drawImage(m.c, q.i * N, q.j * N, N, N); } return c.toDataURL('image/jpeg', .8);
+  }
+  function flush(force) {            // 저장은 한 번에 하나씩, 저장하는 동안 바뀐 것은 이어서 다시
+    clearTimeout(srv.timer); srv.timer = 0;
+    return srv.busy = (srv.busy || Promise.resolve()).catch(() => {}).then(async () => {
+      if (!srv.on || !doc.uid || (!force && !LS.get('unsaved'))) return; state('저장 중'); const d = doc;
+      try { srv.revs[d.uid] = (await call('maps/' + d.uid, 'PUT', { doc: d, rev: srv.revs[d.uid] || 0, thumb: thumb(), force: force === 'mine' })).rev; }
+      catch (e) { state(e.code === 409 ? '충돌' : '이 기기에만 저장됨'); if (e.code === 409) { $('dClash').showModal(); } throw e; }
+      LS.set('revs', srv.revs); if (doc === d) { LS.set('unsaved', false); state('저장됨'); } else edited();
+    });
+  }
+  async function openMap(id) { const m = await call('maps/' + id); if (!valid(m.doc)) throw new Error('이 지도를 열 수 없습니다.'); srv.revs[id] = m.rev; LS.set('revs', srv.revs); LS.set('unsaved', false); load(m.doc); $('hint').hidden = true; state('저장됨'); }
+  $('dClash').onclose = async () => { const v = $('dClash').returnValue; $('dClash').returnValue = ''; try { if (v === 'mine') await flush('mine'); else if (v === 'theirs') await openMap(doc.uid); } catch (e) { state(e.message); } };
+  async function showList() {
+    const box = $('list'); box.textContent = '불러오는 중입니다.'; if (!$('dList').open) $('dList').showModal();
+    try {
+      await flush().catch(() => {}); const all = await call('maps'); box.textContent = all.length ? '' : '저장한 지도가 없습니다.';
+      for (const m of all) {
+        const row = document.createElement('div'), open = document.createElement('button'), del = document.createElement('button'), img = new Image(), t = document.createElement('span'), s = document.createElement('small');
+        if (m.thumb) img.src = m.thumb; img.alt = ''; t.textContent = m.name; s.textContent = `${m.cols}×${m.rows}칸, ${new Date(m.updated).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}${m.sent ? ', Foundry로 보냄' : ''}`; t.append(s); open.type = del.type = 'button'; open.append(img, t);
+        open.onclick = async () => { try { await openMap(m.id); $('dList').close(); } catch (e) { s.textContent = e.message; } };
+        del.textContent = '삭제'; del.onclick = async () => { if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = '정말 삭제'; setTimeout(() => { delete del.dataset.sure; del.textContent = '삭제'; }, 4000); return; } try { await call('maps/' + m.id, 'DELETE'); delete srv.revs[m.id]; LS.set('revs', srv.revs); row.remove(); } catch (e) { s.textContent = e.message; } };
+        row.append(open, del); box.append(row);
+      }
+    } catch (e) { box.textContent = e.message; }
+  }
+  $('openList').onclick = showList;
+  $('apply').onclick = e => run(e.target, 'Foundry로 보내는 중입니다.', async () => { if (!doc.uid) { setDoc({ ...doc, uid: uid() }); } await flush(true); const id = doc.uid, st = uid(), p = await pack(async (name, b) => { name = st + '-' + name; await call(`maps/${id}/scene/${name}`, 'PUT', b); return name; }, say); await call('maps/' + id + '/scene', 'PUT', p); return '보냈습니다. Foundry에 GM으로 접속해 있으면 적용할지 묻는 창이 뜹니다.'; });
+  async function connect() {
+    let i; try { i = await api('info'); } catch (e) { return; } if (!i.version) return;      // 서버 없이 연 화면
+    srv.on = true; srv.token = LS.get('token'); srv.revs = LS.get('revs', {});
+    const key = /^#k=([\w-]+)$/.exec(location.hash); if (key) { history.replaceState(null, '', location.pathname); try { srv.token = (await api('login', 'POST', { key: key[1] })).token; LS.set('token', srv.token); i.setup = false; } catch (e) { /* 아래에서 로그인 창 */ } }
+    if (i.desktop) { srv.solo = true; desktop(); }
+    for (const id of ['openList', 'apply', 'state']) $(id).hidden = false; $('savePkg').classList.remove('go');
+    edited = () => { LS.set('unsaved', true); state('저장 대기'); clearTimeout(srv.timer); srv.timer = setTimeout(() => flush().catch(() => {}), 1500); };
+    try {
+      if (srv.solo && !srv.token) { state('작업 표시줄 알림 영역의 아이콘으로 다시 여세요'); return; }
+      if (i.setup || !srv.token) { if (!await askLogin(i.setup)) { state('이 기기에만 저장됨'); return; } }
+      if (doc.uid && LS.get('unsaved')) await flush();
+      else if (doc.uid) { try { const m = await call('maps/' + doc.uid); if (m.rev !== srv.revs[doc.uid] && !LS.get('unsaved')) await openMap(doc.uid); else if (!LS.get('unsaved')) state('저장됨'); } catch (e) { if (e.code !== 404) throw e; delete srv.revs[doc.uid]; LS.set('revs', srv.revs); state('서버에 없는 지도'); } }
+      else state('연결됨');
+    } catch (e) { if (e.code !== 409) state('이 기기에만 저장됨'); }
+    addEventListener('online', () => flush().catch(() => {})); document.addEventListener('visibilitychange', () => { if (srv.timer) flush().catch(() => {}); });
+  }
+
+  // ------------------------------------------------ PC 프로그램(exe)으로 열었을 때
+  const errors = []; addEventListener('error', e => { errors.push(`${new Date().toISOString()} ${e.message} (${e.filename}:${e.lineno})`); errors.splice(0, errors.length - 30); }); addEventListener('unhandledrejection', e => { errors.push(`${new Date().toISOString()} ${e.reason?.stack || e.reason}`); });
+  function desktop() {               // 단독 실행판: Foundry 기능과 로그인을 숨기고 그림 저장만 남긴다
+    document.body.classList.add('solo'); $('openOut').textContent = '그림 저장'; document.querySelector('#dOut h2').textContent = '그림 저장'; $('saveImg').classList.add('go'); $('saveImg').textContent = '그림 파일로 저장'; $('trashNote').textContent = '삭제한 지도는 저장 폴더의 trash 폴더로 옮겨집니다.';
+  }
+  $('openTalk').onclick = () => { $('tMsg').textContent = ''; $('dTalk').showModal(); };
+  $('tSave').onclick = async () => {
+    const f = [...document.querySelectorAll('#dTalk [data-q]')].map(e => `[${e.dataset.q}]\n${e.value.trim() || '(적지 않음)'}`).join('\n\n'); if (![...document.querySelectorAll('#dTalk [data-q]')].some(e => e.value.trim())) { $('tMsg').textContent = '한 칸이라도 적어 주세요.'; return; }
+    let slow = ''; try { slow = `화면 ${innerWidth}×${innerHeight} 배율 ${dpr}, 코어 ${navigator.hardwareConcurrency}, 펜 사용 ${penSeen ? '예' : '아니요'}, 지도 ${doc.cols}×${doc.rows}칸, 선 ${doc.strokes.length}개`; } catch (e) { /* 무시 */ }
+    const text = `펜 지도 제작기 의견\n\n${f}\n\n[사용 환경]\n${navigator.userAgent}\n${slow}\n\n[화면 오류 기록]\n${errors.join('\n') || '없음'}\n`, map = $('tMap').checked ? doc : null;
+    try {
+      if (srv.on) { const r = await call('feedback', 'POST', { text, doc: map }); $('tMsg').textContent = r.opened ? `저장했습니다: ${r.name}. 열린 폴더에서 이 파일을 보내 주시면 됩니다.` : `서버의 feedback 폴더에 저장했습니다: ${r.name}`; }
+      else { await save('drawmap_feedback.txt', new Blob([text + (map ? '\n[지도 원본]\n' + JSON.stringify(map) : '')], { type: 'text/plain' })); $('tMsg').textContent = '저장했습니다.'; }
+      document.querySelectorAll('#dTalk [data-q]').forEach(e => { e.value = ''; });
+    } catch (e) { $('tMsg').textContent = e.message; }
+  };
+
+  // ------------------------------------------------ 시작
+  function start(d) {
+    makePool(); resize(); let s = d?.doc; if (!valid(s)) try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) { s = null; }
+    const own = valid(s); load(own ? s : SAMPLE); $('hint').hidden = own && !!s.uid; setTool('area'); setTerrain('water');
+    new ResizeObserver(() => { resize(); }).observe($('stage')); let w0 = innerWidth; addEventListener('resize', () => { if (innerWidth !== w0) { w0 = innerWidth; resize(); fit(); } });
+    connect();
+  }
+  const hot = window.claude?.hot; hot?.ready ? hot.ready(start) : start(hot?.data);
+}

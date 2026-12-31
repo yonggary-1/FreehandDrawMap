@@ -1,12 +1,13 @@
 # 시놀로지 Container Manager > 프로젝트 > 생성 에서 이 폴더를 고르면 됩니다.
 services:
   drawmap:
-    image: node:22-alpine
+    image: node:22-alpine   # 0.2.0에서 이미 받아 둔 것을 그대로 씁니다
     container_name: drawmap
-    command: ["node", "/app/server.mjs"]
+    command: ["sh", "-c", "cp /app/drawmap /tmp/drawmap && chmod +x /tmp/drawmap && exec /tmp/drawmap"]
     environment:
       PORT: "30100"
       DATA: /data
+      TZ: Asia/Seoul
     ports:
       - "30100:30100"
     volumes:

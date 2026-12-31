@@ -14,21 +14,46 @@ async function folder(path) {        // 없으면 위에서부터 차례로 만�
   }
 }
 
-async function upload(dir, name, dataUrl) {
-  const blob = await (await fetch(dataUrl)).blob();
+async function upload(dir, name, blob) {
   const res = await picker().upload('data', dir, new File([blob], name, { type: blob.type }), {}, { notify: false });
   if (!res?.path) throw new Error(`파일을 올리지 못했습니다: ${name}`);
   return res.path;
 }
 
 function check(p) {
-  if (p?.format !== 'drawmap-scene' || p.version !== 1) throw new Error('펜 지도 제작기에서 저장한 파일이 아닙니다.');
-  if (![p.width, p.height, p.gridSize].every(n => Number.isFinite(n) && n > 0)) throw new Error('지도 크기를 읽을 수 없습니다.');
-  if (!/^data:image\/(jpeg|png);base64,/.test(p.ground) || (p.canopy && !/^data:image\/png;base64,/.test(p.canopy))) throw new Error('지도 그림이 들어 있지 않습니다.');
+  if (p?.format !== 'drawmap-scene' || ![1, 2].includes(p.version)) throw new Error('펜 지도 제작기에서 저장한 파일이 아닙니다.');
+  if (![p.width, p.height, p.gridSize].every(n => Number.isFinite(n) && n > 0 && n <= 16384)) throw new Error('지도 크기를 읽을 수 없습니다.');
+  if (p.version === 1 ? !/^data:image\//.test(p.ground) : !p.pieces?.length) throw new Error('지도 그림이 들어 있지 않습니다.');
 }
 
+const canvasOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+async function encode(c, clear) {    // webp 로, 안 되는 브라우저에서는 jpg/png 로
+  const make = (t, q) => new Promise(r => c.toBlob(r, t, q)); let b = await make('image/webp', .9);
+  if (b && b.type !== 'image/webp') b = clear ? b : await make('image/jpeg', .92);
+  if (!b) throw new Error('지도가 커서 이 기기에서는 만들 수 없습니다. PC의 크롬이나 엣지로 Foundry를 열어 다시 하세요.');
+  return b;
+}
+/** 조각들을 이어 붙여 배경 한 장과 나무 윗부분 한 장으로. get(이름) 은 조각의 Blob */
+async function assemble(p, get) {
+  const img = async n => createImageBitmap(await get(n));
+  if (p.version === 1) return { ground: await get(p.ground), top: p.canopy ? await get(p.canopy) : null };
+  const g = canvasOf(p.width, p.height), G = g.getContext('2d', { alpha: false }); if (!G) throw new Error('지도가 커서 이 기기에서는 만들 수 없습니다.');
+  for (const q of p.pieces) G.drawImage(await img(q.ground), q.x, q.y);
+  const ground = await encode(g); g.width = g.height = 0; if (!p.pieces.some(q => q.color)) return { ground, top: null };
+  const t = canvasOf(p.width, p.height), T = t.getContext('2d');
+  for (const q of p.pieces) {
+    if (!q.color) continue; const c = canvasOf(q.w, q.h), C = c.getContext('2d', { willReadFrequently: true });
+    C.drawImage(await img(q.alpha), 0, 0); const a = C.getImageData(0, 0, q.w, q.h).data; C.drawImage(await img(q.color), 0, 0); const d = C.getImageData(0, 0, q.w, q.h);
+    for (let i = 0; i < a.length; i += 4) d.data[i + 3] = a[i] < 10 ? 0 : a[i] > 245 ? 255 : a[i];
+    T.putImageData(d, q.x, q.y); c.width = 0;
+  }
+  return { ground, top: await encode(t, true) };
+}
+const inline = async n => { if (!/^data:image\/(jpeg|png);base64,/.test(n)) throw new Error('지도 그림이 들어 있지 않습니다.'); return (await fetch(n)).blob(); };
+const ext = b => ({ 'image/webp': 'webp', 'image/png': 'png' })[b.type] || 'jpg';
+
 /** 묶음 하나를 장면으로 만든다. 같은 지도로 만든 장면이 있으면 덮어쓸지 묻는다. */
-export async function applyPackage(p) {
+export async function applyPackage(p, get = inline) {
   check(p);
   if (!game.user.isGM) throw new Error('GM만 장면을 만들 수 있습니다.');
   let scene = p.uid && p.uid !== 'sample' ? game.scenes.find(s => s.getFlag(ID, 'uid') === p.uid) : null;
@@ -40,10 +65,12 @@ export async function applyPackage(p) {
     if (yes === null) return null;
     if (!yes) scene = null;
   }
+  ui.notifications.info('지도를 만드는 중입니다. 큰 지도는 시간이 걸립니다.');
+  const art = await assemble(p, get);
   const dir = `worlds/${game.world.id}/${ID}`, stamp = Date.now().toString(36);
   await folder(dir);
-  const src = await upload(dir, `map-${stamp}.${p.ground.startsWith('data:image/png') ? 'png' : 'jpg'}`, p.ground);
-  const top = p.canopy ? await upload(dir, `map-${stamp}-top.png`, p.canopy) : null;
+  const src = await upload(dir, `map-${stamp}.${ext(art.ground)}`, art.ground);
+  const top = art.top ? await upload(dir, `map-${stamp}-top.${ext(art.top)}`, art.top) : null;
 
   const size = { width: p.width, height: p.height, padding: 0 };
   const flags = { [ID]: { uid: p.uid, doc: p.doc } };
@@ -52,8 +79,8 @@ export async function applyPackage(p) {
       const ids = set.filter(d => d.getFlag(ID, 'made')).map(d => d.id);
       if (ids.length) await scene.deleteEmbeddedDocuments(type, ids);
     }
-    if (isV14()) { await scene.update({ ...size, flags }); await scene.updateEmbeddedDocuments('Level', [{ _id: scene.levels.contents[0].id, background: { src } }]); }
-    else await scene.update({ ...size, flags, background: { src } });
+    if (isV14()) { await scene.update({ ...size, 'grid.size': p.gridSize, flags }); await scene.updateEmbeddedDocuments('Level', [{ _id: scene.levels.contents[0].id, background: { src } }]); }
+    else await scene.update({ ...size, 'grid.size': p.gridSize, flags, background: { src } });
   } else {
     const data = { name: p.name || '펜 지도', ...size, grid: { type: CONST.GRID_TYPES.SQUARE, size: p.gridSize }, flags };
     if (isV14()) data.levels = [{ name: p.name || '지상', background: { src } }]; else data.background = { src };   // v14 부터 배경은 층(Level)에 있다
@@ -94,6 +121,7 @@ async function api(path, options = {}) {
   const base = address(); if (!/^https?:\/\//.test(base)) throw new Error('모듈 설정에서 지도 서버 주소를 넣어 주세요. 예: http://나스주소:30100');
   if (location.protocol === 'https:' && base.startsWith('http:')) throw new Error('Foundry를 https로 열었을 때는 지도 서버도 https 주소여야 합니다.');
   let r; try { r = await fetch(`${base}/api/${path}`, { ...options, headers: { Authorization: `Bearer ${setting('token')}`, ...options.headers } }); } catch (e) { throw new Error(`지도 서버에 연결할 수 없습니다: ${base}`); }
+  if (r.ok && options.blob) return r.blob();
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || '지도 서버 오류입니다.'), { code: r.status }); return j;
 }
 async function call(path) {          // 로그인이 안 되어 있으면 비밀번호를 묻고 한 번 더
@@ -105,7 +133,7 @@ async function call(path) {          // 로그인이 안 되어 있으면 비밀
     return api(path);
   }
 }
-async function fetchMap(m) { ui.notifications.info(`'${m.name}' 지도를 가져오는 중입니다.`); const p = await call(`maps/${m.id}/scene`); if (!p) return null; if ((m.sent || 0) > setting('seen')) await setting('seen', m.sent); return applyPackage(p); }
+async function fetchMap(m) { ui.notifications.info(`'${m.name}' 지도를 가져오는 중입니다.`); const p = await call(`maps/${m.id}/scene`); if (!p) return null; if ((m.sent || 0) > setting('seen')) await setting('seen', m.sent); return applyPackage(p, p.version === 1 ? inline : n => { if (!/^[\w-]+\.jpg$/.test(n)) throw new Error('지도 그림 이름이 잘못됐습니다.'); return api(`maps/${m.id}/scene/${n}`, { blob: true }); }); }
 
 function panel(title) {              // 지도 이름은 남이 바꿀 수 있는 글자이므로 textContent 로만 넣는다
   const d = document.createElement('dialog'), h = document.createElement('h2'), box = document.createElement('div'), close = document.createElement('button');

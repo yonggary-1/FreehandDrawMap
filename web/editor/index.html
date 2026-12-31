@@ -45,6 +45,7 @@ header svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;st
   <i></i>
   <span id="state" role="status" hidden></span>
   <button id="openList" hidden>지도 목록</button>
+  <button id="openTalk">의견</button>
   <button id="openSet">지도 설정</button>
   <button id="openNew">새 지도</button>
   <button id="openOut" class="go">Foundry로</button>
@@ -94,28 +95,43 @@ dialog .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #list small{display:block;color:var(--dim);font-size:13px}
 #dList{width:min(620px,calc(100vw - 32px))}
 #lMsg{color:#ffb39f;min-height:1.4em}
+.sizes{margin:0 0 4px!important}.end{align-items:end}.end>.f{margin:0}.line{border:1px solid var(--line)}
+textarea{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%;min-height:64px;resize:vertical;-webkit-user-select:text;user-select:text}
+.solo #dOut .c,.solo #savePkg,.solo #openPkg,.solo #apply{display:none}#tMsg{color:var(--ink);min-height:1.4em}
 #outMsg{min-height:1.4em;color:var(--ink)}
 </style>
 <dialog id="dNew"><form method="dialog"><h2>새 지도</h2>
   <label class="f">이름<input id="nName" value="새 지도" maxlength="60"></label>
-  <div class="two"><label class="f">가로 칸<input id="nCols" type="number" inputmode="numeric" min="6" max="40" value="24"></label><label class="f">세로 칸<input id="nRows" type="number" inputmode="numeric" min="6" max="40" value="16"></label></div>
+  <div class="two"><label class="f">가로 칸<input id="nCols" type="number" inputmode="numeric" min="6" max="200" value="24"></label><label class="f">세로 칸<input id="nRows" type="number" inputmode="numeric" min="6" max="200" value="16"></label></div>
+  <div class="r sizes"><button type="button" data-size="24x16">24×16</button><button type="button" data-size="50x50">50×50</button><button type="button" data-size="100x100">100×100</button><button type="button" data-size="200x200">200×200</button></div>
   <label class="f">바탕 지형<select id="nBase"></select></label>
   <p>바탕을 암벽으로 두고 돌바닥을 그리면 동굴과 던전이 됩니다. 벽은 자동으로 생깁니다.</p>
   <div class="r"><button value="no">취소</button><button value="ok" class="go">만들기</button></div></form></dialog>
 <dialog id="dSet"><form method="dialog"><h2>지도 설정</h2>
   <label class="f">이름<input id="sName" maxlength="60"></label>
   <label class="f">바탕 지형<select id="sBase"></select></label>
+  <div class="two"><label class="f">가로 칸 (6~200)<input id="sCols" type="number" inputmode="numeric" min="6" max="200"></label><label class="f">세로 칸 (6~200)<input id="sRows" type="number" inputmode="numeric" min="6" max="200"></label></div>
+  <div class="two end"><label class="f">늘리거나 줄일 쪽<select id="sSide"><option value="rb">오른쪽과 아래</option><option value="all">사방 고르게</option><option value="lt">왼쪽과 위</option></select></label><button type="button" id="resize" class="line">크기 바꾸기</button></div>
+  <p>줄여서 잘린 부분도 지워지지 않습니다. 다시 늘리면 그대로 나옵니다.</p>
   <label class="f">나무와 바위의 양<input id="sDen" type="range" min="0" max="2" step="0.1"></label>
   <div class="r"><button type="button" id="reseed">무늬와 배치 다시 뽑기</button><button value="ok" class="go">닫기</button></div></form></dialog>
 <dialog id="dOut"><form method="dialog"><h2>Foundry로 보내기</h2>
   <label class="c"><input id="oTree" type="checkbox" checked>나무 윗부분을 위층 타일로 분리</label>
   <label class="c"><input id="oWall" type="checkbox" checked>벽과 문 포함</label>
   <label class="c"><input id="oReg" type="checkbox" checked>칸별 지형 판정을 리전으로 포함</label>
+  <label class="f">그림 크기<select id="oQ"><option value="std">표준 (긴 변 8000픽셀까지)</option><option value="high">고화질 (긴 변 12000픽셀까지)</option></select></label>
   <p id="outInfo"></p>
   <div class="r"><button type="button" id="apply" class="go" hidden>Foundry로 보내기</button><button type="button" id="savePkg" class="go">Foundry용 파일 저장</button><button type="button" id="saveImg">그림만 저장</button></div>
   <div class="r"><button type="button" id="openPkg">저장한 파일 다시 열기</button><button value="no">닫기</button></div>
   <p id="outMsg" role="status"></p><input id="file" type="file" accept=".json,application/json" hidden></form></dialog>
-<dialog id="dList"><form method="dialog"><h2>지도 목록</h2><div id="list"></div><p>삭제한 지도는 서버의 data/trash 폴더로 옮겨집니다.</p><div class="r"><button value="no">닫기</button></div></form></dialog>
+<dialog id="dList"><form method="dialog"><h2>지도 목록</h2><div id="list"></div><p id="trashNote">삭제한 지도는 서버의 data/trash 폴더로 옮겨집니다.</p><div class="r"><button value="no">닫기</button></div></form></dialog>
+<dialog id="dTalk"><form method="dialog"><h2>의견 남기기</h2><p>적은 내용은 파일로만 저장되고 자동으로 전송되지 않습니다.</p>
+  <label class="f">좋았던 점<textarea id="t1" data-q="좋았던 점"></textarea></label>
+  <label class="f">불편하거나 막힌 점<textarea id="t2" data-q="불편하거나 막힌 점"></textarea></label>
+  <label class="f">꼭 있었으면 하는 기능<textarea id="t3" data-q="꼭 있었으면 하는 기능"></textarea></label>
+  <label class="f">하는 게임, 주로 쓰는 지도 크기, 쓰는 프로그램(Foundry, Roll20 등)<textarea id="t4" data-q="하는 게임, 지도 크기, 쓰는 프로그램"></textarea></label>
+  <label class="c"><input id="tMap" type="checkbox">지금 지도도 함께 저장</label>
+  <p id="tMsg" role="status"></p><div class="r"><button value="no">닫기</button><button type="button" id="tSave" class="go">파일로 저장</button></div></form></dialog>
 <dialog id="dClash"><form method="dialog"><h2>다른 기기에서 바뀐 지도입니다</h2><p>어느 쪽을 남길지 고르세요. 고르지 않은 쪽은 사라집니다.</p><div class="r"><button value="theirs">서버 것 불러오기</button><button value="mine">이 기기 것으로 덮어쓰기</button><button value="no">나중에</button></div></form></dialog>
 <dialog id="dLogin"><form id="lForm"><h2 id="lTitle">로그인</h2><p id="lInfo"></p><input id="lPw" type="password" aria-label="비밀번호" required><p id="lMsg" role="alert"></p><div class="r"><button type="button" id="lLater">나중에</button><button class="go">확인</button></div></form></dialog>
 <script src="core.js"></script>

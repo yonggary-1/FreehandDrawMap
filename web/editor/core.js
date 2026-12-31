@@ -1,12 +1,13 @@
 /* DrawMap core — 화면(DOM/캔버스)에 전혀 의존하지 않는 지도 생성 알고리듬.
  *
- * 입력 : doc  { cols, rows, base, seed, density, strokes:[...] }   (좌표 단위 = 칸)
+ * 입력 : doc  { ox, oy, cols, rows, base, seed, density, strokes:[...] }   (좌표 단위 = 칸, ox·oy = 지도 왼쪽 위)
  * 출력 : 픽셀 버퍼(RGBA) 두 장 + 벽 선분 + 칸별 지형 + 영역 다각형
  *
  * 숫자 배열과 사칙연산만 쓰므로 Kotlin / C++ / Rust 등으로 그대로 옮길 수 있다.
  * 같은 doc 과 seed 는 어떤 기기에서도 같은 지도를 만든다.
  *
  * 단계
+ *  0. 지도를 구역으로 나누고, 아래 단계를 구역마다 따로 계산한다
  *  1. rasterize  선 → 지형 번호 격자(칸당 F개 표본). 격자 맞춤이면 칸 단위로 반올림
  *  2. distance   지형마다 부호 있는 거리장(경계까지의 거리)
  *  3. classify   좌표를 노이즈로 흔든 뒤 거리장을 비교 → 자연스러운 경계
@@ -19,6 +20,8 @@ var MapCore = (function () {
   'use strict';
   var F = 20;                       // 칸당 거리장 표본 수
   var FAR = 1e9;
+  var REACH = 2.4, MARGIN = 4;      // 거리장이 미치는 범위와, 구역 둘레로 더 읽는 칸 수
+  var ST = 10;                      // 벽을 추적할 때 칸당 표본 수
 
   // ---------------------------------------------------------------- 지형 목록
   var T = [
@@ -179,37 +182,48 @@ var MapCore = (function () {
     for (x = 0; x < w; x++) { s = 0; for (y = -r; y <= r; y++) s += t[clamp(y, 0, h - 1) * w + x]; for (y = 0; y < h; y++) { a[y * w + x] = s / n; s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x]; } }
   }
 
-  /** 문서를 읽어 이후 단계가 공유할 '장(field)'을 만든다. */
-  function build(doc) {
-    buildTextures();
-    var w = doc.cols * F, h = doc.rows * F, type = new Uint8Array(w * h).fill(IDX[doc.base] || 0), amp = new Float32Array(w * h).fill(.15), walls = [], doors = [], i, k;
+  var CACHE = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function prep(s) {                 // 선마다 한 번만 하는 준비: 평활화한 점과 닿는 범위
+    var c = CACHE && CACHE.get(s); if (c) return c;
+    var wall = s.tool === 'wall' || s.tool === 'door', p = wall ? wallPath(s) : smooth(s.pts, s.tool === 'area'), m = (s.width || 0) * .8 + (s.snap ? 1 : 0) + .1, b = [FAR, FAR, -FAR, -FAR];
+    p.forEach(function (q) { if (q[0] < b[0]) b[0] = q[0]; if (q[1] < b[1]) b[1] = q[1]; if (q[0] > b[2]) b[2] = q[0]; if (q[1] > b[3]) b[3] = q[1]; });
+    c = { p: p, wall: wall, b: [b[0] - m, b[1] - m, b[2] + m, b[3] + m] }; if (CACHE) CACHE.set(s, c); return c;
+  }
+  /** 문서에서 한 구역 [x, y, 가로칸, 세로칸] 이 쓸 '장(field)'을 만든다. 구역 둘레 MARGIN 칸까지 읽으므로
+   *  구역마다 따로 만들어도 이어 붙인 자리가 맞는다. 지도가 아무리 커도 구역 하나의 비용은 같다. */
+  function build(doc, area) {
+    buildTextures(); area = area || [doc.ox || 0, doc.oy || 0, doc.cols, doc.rows];
+    var X0 = area[0] - MARGIN, Y0 = area[1] - MARGIN, nc = area[2] + 2 * MARGIN, nr = area[3] + 2 * MARGIN, w = nc * F, h = nr * F, i, k;
+    var type = new Uint8Array(w * h).fill(IDX[doc.base] || 0), amp = new Float32Array(w * h).fill(.15), walls = [], doors = [], segs = [], m = new Uint8Array(w * h);
     doc.strokes.forEach(function (s) {
-      if (s.tool === 'wall' || s.tool === 'door') {
-        var p = wallPath(s); if (p.length > 1) (s.tool === 'door' ? doors : walls).push(p); return;
+      var c = prep(s), b = c.b; if (b[2] < X0 || b[3] < Y0 || b[0] > X0 + nc || b[1] > Y0 + nr) return;
+      if (c.wall) {
+        if (c.p.length > 1) { (s.tool === 'door' ? doors : walls).push(c.p); for (i = 1; i < c.p.length; i++) { var u = c.p[i - 1], v = c.p[i]; if (Math.max(u[0], v[0]) > X0 && Math.max(u[1], v[1]) > Y0 && Math.min(u[0], v[0]) < X0 + nc && Math.min(u[1], v[1]) < Y0 + nr) segs.push([u, v]); } }
+        return;
       }
-      var m = new Uint8Array(w * h), t = IDX[s.terrain] === undefined ? (IDX[doc.base] || 0) : IDX[s.terrain];
-      if (s.tool === 'area') fillPolygon(m, w, h, smooth(s.pts, true)); else fillBand(m, w, h, smooth(s.pts, false), s.width);
-      if (s.snap) snapMask(m, w, h, doc.cols, doc.rows, s.tool === 'area' ? .5 : .4);
+      var t = IDX[s.terrain] === undefined ? (IDX[doc.base] || 0) : IDX[s.terrain], p = c.p.map(function (q) { return [q[0] - X0, q[1] - Y0, q[2]]; });
+      m.fill(0); if (s.tool === 'area') fillPolygon(m, w, h, p); else fillBand(m, w, h, p, s.width);
+      if (s.snap) snapMask(m, w, h, nc, nr, s.tool === 'area' ? .5 : .4);
       var A = s.snap ? .025 : t === FLOOR ? .06 : .15;
       for (i = 0; i < m.length; i++) if (m[i]) { type[i] = t; amp[i] = A; }
     });
     boxBlur(amp, w, h, 6); boxBlur(amp, w, h, 6);
-    var present = [], sd = [], seen = new Uint8Array(T.length);
+    var present = [], sd = [], seen = new Uint8Array(T.length), a = new Float64Array(w * h), d = new Float64Array(w * h);
     for (i = 0; i < type.length; i++) seen[type[i]] = 1;
     for (k = 0; k < T.length; k++) {
       if (!seen[k]) continue;
-      var a = new Float64Array(w * h), b = new Float64Array(w * h), out = new Float32Array(w * h);
-      for (i = 0; i < type.length; i++) if (type[i] === k) b[i] = 1e7; else a[i] = 1e7;
-      edt(a, w, h); edt(b, w, h);
-      for (i = 0; i < out.length; i++) out[i] = clamp((Math.sqrt(b[i]) - Math.sqrt(a[i]) + (type[i] === k ? -.5 : .5)) / F, -4, 4);
+      var out = new Float32Array(w * h);
+      for (i = 0; i < type.length; i++) if (type[i] === k) { d[i] = 1e7; a[i] = 0; } else { a[i] = 1e7; d[i] = 0; }
+      edt(a, w, h); edt(d, w, h);
+      for (i = 0; i < out.length; i++) out[i] = clamp((Math.sqrt(d[i]) - Math.sqrt(a[i]) + (type[i] === k ? -.5 : .5)) / F, -REACH, REACH);
       boxBlur(out, w, h, 1);
       present.push(k); sd.push(out);
     }
-    return { doc: doc, w: w, h: h, type: type, amp: amp, present: present, sd: sd, walls: walls, doors: doors, sv: new Float64Array(present.length), seed: doc.seed | 0,
+    return { doc: doc, x0: X0, y0: Y0, w: w, h: h, amp: amp, present: present, sd: sd, walls: walls, doors: doors, segs: segs, sv: new Float64Array(present.length), seed: doc.seed | 0,
       rock: present.indexOf(ROCK), water: present.indexOf(WATER), lava: present.indexOf(LAVA) };
   }
-  function bil(A, w, h, x, y) {      // 칸 좌표로 거리장 읽기
-    x = x * F - .5; y = y * F - .5;
+  function bil(f, A, x, y) {          // 칸 좌표로 거리장 읽기
+    var w = f.w, h = f.h; x = (x - f.x0) * F - .5; y = (y - f.y0) * F - .5;
     if (x < 0) x = 0; else if (x > w - 1.001) x = w - 1.001;
     if (y < 0) y = 0; else if (y > h - 1.001) y = h - 1.001;
     var ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, o = iy * w + ix, a = A[o], b = A[o + 1], c = A[o + w], d = A[o + w + 1];
@@ -219,20 +233,20 @@ var MapCore = (function () {
   // ---------------------------------------------------------------- 3. 분류
   var qx = 0, qy = 0;                // warp 결과(할당을 피하려고 바깥 변수에 담는다)
   function warp(f, x, y) {
-    var A = bil(f.amp, f.w, f.h, x, y), s = f.seed % 512;
+    var A = bil(f, f.amp, x, y), s = f.seed % 512;
     qx = x + smp(tex.N, x * 44 + s, y * 44) * A * 1.7; qy = y + smp(tex.N, x * 44 + 211, y * 44 + 97 + s) * A * 1.7;
   }
   function classify(f, x, y) {       // 지점의 지형과 경계까지 여유
     warp(f, x, y); var best = -9, bi = 0;
-    for (var k = 0; k < f.present.length; k++) { var v = bil(f.sd[k], f.w, f.h, qx, qy); if (v > best) { best = v; bi = k; } }
+    for (var k = 0; k < f.present.length; k++) { var v = bil(f, f.sd[k], qx, qy); if (v > best) { best = v; bi = k; } }
     return { t: f.present[bi], d: best };
   }
 
   // ---------------------------------------------------------------- 4. 지형 색
-  var R = 0, G = 0, B = 0;
+  var R = 0, G = 0, B = 0, DET = 1;  // DET: 작게 그릴 때 잔무늬를 줄이는 정도
   function mix(r, g, b, t) { R += (r - R) * t; G += (g - G) * t; B += (b - B) * t; }
   function shade(t, x, y, d, seed) {
-    var n = smp(tex.N, x * 26 + 40, y * 26 + 9), m = rot(tex.N, x, y, 150, 60), e = rot(tex.D, x, y, 120, 0), L = 1, v;
+    var n = smp(tex.N, x * 26 + 40, y * 26 + 9), m = rot(tex.N, x, y, 150, 60) * DET, e = rot(tex.D, x, y, 120, 0) * DET, L = 1, v;
     switch (t) {
       case GRASS:
         R = 122; G = 146; B = 70; mix(88, 122, 56, step(-.1, .55, n)); mix(160, 162, 88, step(.1, .7, -n) * .7);
@@ -280,7 +294,6 @@ var MapCore = (function () {
     function lay(pitch, k, fn) {
       for (var j = Math.floor(y0 / pitch); j <= Math.floor(y1 / pitch); j++) for (var i = Math.floor(x0 / pitch); i <= Math.floor(x1 / pitch); i++) {
         var x = (i + .12 + .76 * hash(i, j, sd + k)) * pitch, y = (j + .12 + .76 * hash(i, j, sd + k + 1)) * pitch;
-        if (x < 0 || y < 0 || x > f.doc.cols || y > f.doc.rows) continue;
         var c = classify(f, x, y); fn(x, y, c.t, c.d, hash(i, j, sd + k + 2), hash(i, j, sd + k + 3), hash(i, j, sd + k + 4));
       }
     }
@@ -305,20 +318,17 @@ var MapCore = (function () {
     return out.sort(function (p, q) { return (p.k < 2 || p.k === 7 ? 1 : 0) - (q.k < 2 || q.k === 7 ? 1 : 0) || p.y - q.y || p.x - q.x; });
   }
   function segDist(x, y, a, b) { var dx = b[0] - a[0], dy = b[1] - a[1], t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1e-9), 0, 1); return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t); }
-  function nearWall(f, x, y, r) {
-    for (var q = 0; q < 2; q++) { var L = q ? f.doors : f.walls; for (var i = 0; i < L.length; i++) for (var j = 1; j < L[i].length; j++) if (segDist(x, y, L[i][j - 1], L[i][j]) < r + .16) return true; }
-    return false;
-  }
+  function nearWall(f, x, y, r) { for (var i = 0; i < f.segs.length; i++) if (segDist(x, y, f.segs[i][0], f.segs[i][1]) < r + .16) return true; return false; }
 
   // ---------------------------------------------------------------- 렌더링: 임의의 사각 조각
   /** S = 칸당 픽셀. 조각끼리 이어 붙여도 이음매가 없다. 결과: {ground, canopy} RGBA */
   function render(f, X, Y, W, H, S) {
     var ground = new Uint8ClampedArray(W * H * 4), canopy = new Uint8ClampedArray(W * H * 4), sh = new Float32Array(W * H), px, py, o, k, i;
-    var P = f.present, np = P.length, sv = f.sv, fw = f.w, fh = f.h, cols = f.doc.cols, rows = f.doc.rows;
+    var P = f.present, np = P.length, sv = f.sv; DET = clamp(S / 50, .25, 1);
     for (py = 0; py < H; py++) for (px = 0; px < W; px++) {
       var x = (X + px + .5) / S, y = (Y + py + .5) / S, b1 = -9, b2 = -9, i1 = 0, i2 = 0;
       warp(f, x, y); var wx = qx, wy = qy;
-      for (k = 0; k < np; k++) { var v = sv[k] = bil(f.sd[k], fw, fh, wx, wy); if (v > b1) { b2 = b1; i2 = i1; b1 = v; i1 = k; } else if (v > b2) { b2 = v; i2 = k; } }
+      for (k = 0; k < np; k++) { var v = sv[k] = bil(f, f.sd[k], wx, wy); if (v > b1) { b2 = b1; i2 = i1; b1 = v; i1 = k; } else if (v > b2) { b2 = v; i2 = k; } }
       var t1 = P[i1], t2 = P[i2], half = (b1 - b2) / 2;
       shade(t1, x, y, half, f.seed);
       if (np > 1) {
@@ -328,10 +338,10 @@ var MapCore = (function () {
         if (f.lava >= 0 && t1 !== LAVA && sv[f.lava] > -.7) { v = step(-.7, 0, sv[f.lava]); v *= v; R = R * (1 - .45 * v) + 120 * v; G = G * (1 - .55 * v) + 34 * v; B *= 1 - .7 * v; }
         if (f.rock >= 0) {
           if (t1 === ROCK) {         // 절벽 윗면의 모서리: 빛 쪽은 밝게, 반대쪽은 어둡게
-            if (half < .3) { v = (bil(f.sd[f.rock], fw, fh, wx + .07, wy + .07) - bil(f.sd[f.rock], fw, fh, wx - .07, wy - .07)) * 5; q = 1 + v * .42 * step(.26, .04, half); R *= q; G *= q; B *= q; }
+            if (half < .3) { v = (bil(f, f.sd[f.rock], wx + .07, wy + .07) - bil(f, f.sd[f.rock], wx - .07, wy - .07)) * 5; q = 1 + v * .42 * step(.26, .04, half); R *= q; G *= q; B *= q; }
             if (half < .045) mix(24, 20, 18, step(.045, .015, half) * .8);
           } else {
-            v = Math.max(step(-.42, .1, bil(f.sd[f.rock], fw, fh, wx - .27, wy - .27)) * .62, step(-.22, .02, sv[f.rock]) * .5);
+            v = Math.max(step(-.42, .1, bil(f, f.sd[f.rock], wx - .27, wy - .27)) * .62, step(-.22, .02, sv[f.rock]) * .5);
             if (v > 0) { R *= 1 - v; G *= 1 - v; B *= 1 - v * .9; }
           }
         }
@@ -363,7 +373,7 @@ var MapCore = (function () {
           var h = Math.sqrt(dd), e = r - Math.sqrt(ex * ex + ey * ey); if (e > ed) ed = e; if (h + l[3] > z) { z = h + l[3]; nx = ex / r; ny = ey / r; }
         }
         if (ed <= 0) return;
-        var g = -(nx + ny) * .62 + rot(tex.D, wx, wy, 170, 77) * bump - (dx + dy) / ob.r * .22, t = clamp(.5 + g * .55, 0, 1), c = t > .5 ? hi : lo, u = Math.abs(t - .5) * 2, rim = .62 + .38 * step(0, .07, ed);
+        var g = -(nx + ny) * .62 + rot(tex.D, wx, wy, 170, 77) * bump * DET - (dx + dy) / ob.r * .22, t = clamp(.5 + g * .55, 0, 1), c = t > .5 ? hi : lo, u = Math.abs(t - .5) * 2, rim = .62 + .38 * step(0, .07, ed);
         put(A, i, (col[0] + (c[0] - col[0]) * u) * rim, (col[1] + (c[1] - col[1]) * u) * rim, (col[2] + (c[2] - col[2]) * u) * rim, ed / aa);
       });
     }
@@ -393,13 +403,12 @@ var MapCore = (function () {
           box((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, len / 2 + .55, function (dx, dy, i) {
             var t = dx * ux + dy * uy, n = dx * -uy + dy * ux, ov = Math.max(0, Math.abs(t) - len / 2), d = door ? Math.max(Math.abs(n) * 1.25, ov + (ov > 0 ? .13 : 0)) : Math.hypot(n, ov);
             if (d < wd[i] || (door && d < .14)) { wd[i] = d; wt[i] = run + t + len / 2; wk[i] = door ? 2 : 1; }
-          }); run += len;
+          });
+          box((a[0] + b[0]) / 2 + .13, (a[1] + b[1]) / 2 + .13, len / 2 + .3, function (dx, dy, i) { var t = Math.max(0, Math.abs(dx * ux + dy * uy) - len / 2), g = .55 * step(.27, .08, Math.hypot(dx * -uy + dy * ux, t)); if (g > sh[i]) sh[i] = g; });
+          run += len;
         }
       };
       f.walls.forEach(function (p) { paint(p, false); }); f.doors.forEach(function (p) { paint(p, true); });
-      for (py = 0; py < H; py++) for (px = 0; px < W; px++) {   // 벽 그림자
-        i = py * W + px; var s2 = Math.round(S * .13), j2 = Math.max(0, py - s2) * W + Math.max(0, px - s2), a2 = .55 * step(.27, .08, wd[j2]); if (a2 > sh[i]) sh[i] = a2;
-      }
     }
     for (i = 0; i < sh.length; i++) if (sh[i]) dark(i, sh[i]);
     // 5-3. 줄기(위층을 분리했을 때 아래에 보이는 것)
@@ -432,19 +441,41 @@ var MapCore = (function () {
   }
 
   // ---------------------------------------------------------------- 6. 벽 선분
-  function rockContour(f) {          // 화면에 보이는(흔들린) 암벽 경계를 마칭 스퀘어로 추적
-    if (f.rock < 0 || f.present.length < 2) return [];
-    var st = .1, inset = .10, nx = Math.round(f.doc.cols / st), ny = Math.round(f.doc.rows / st), v = new Float32Array((nx + 1) * (ny + 1)), x, y, E = {}, k;
-    for (y = 0; y <= ny; y++) for (x = 0; x <= nx; x++) {
-      warp(f, x * st, y * st); var wx = qx, wy = qy, r = bil(f.sd[f.rock], f.w, f.h, wx, wy), o = -9;
-      for (k = 0; k < f.present.length; k++) if (k !== f.rock) o = Math.max(o, bil(f.sd[k], f.w, f.h, wx, wy));
-      v[y * (nx + 1) + x] = (r - o) / 2 - inset || 1e-6;
+  /** 구역 하나의 판정 자료: 칸별 지형과 암벽 등고선용 표본(암벽이 없으면 null) */
+  function survey(f, x0, y0, n) {
+    var cells = new Uint8Array(n * n), rock = null, x, y, k, m = n * ST;
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {   // 칸 안 25점의 다수결
+      var c = new Uint8Array(T.length), b = 0; for (var j = 0; j < 5; j++) for (var i = 0; i < 5; i++) c[classify(f, x0 + x + (i + .5) / 5, y0 + y + (j + .5) / 5).t]++;
+      for (k = 0; k < c.length; k++) if (c[k] > c[b]) b = k; cells[y * n + x] = b;
     }
+    if (f.rock >= 0) {
+      rock = new Float32Array((m + 1) * (m + 1));
+      for (y = 0; y <= m; y++) for (x = 0; x <= m; x++) {
+        warp(f, x0 + x / ST, y0 + y / ST); var wx = qx, wy = qy, r = bil(f, f.sd[f.rock], wx, wy), o = -REACH;
+        for (k = 0; k < f.present.length; k++) if (k !== f.rock) o = Math.max(o, bil(f, f.sd[k], wx, wy));
+        rock[y * (m + 1) + x] = (r - o) / 2 - .10 || 1e-6;
+      }
+    }
+    return { x: x0, y: y0, n: n, cells: cells, rock: rock };
+  }
+  /** 구역 자료를 모아 지도 전체의 칸 판정, 벽, 영역을 만든다. 결과 좌표는 지도 왼쪽 위가 0 */
+  function finish(doc, parts, S) {
+    var ox = doc.ox || 0, oy = doc.oy || 0, c = doc.cols, r = doc.rows, cells = new Uint8Array(c * r).fill(IDX[doc.base] || 0), nx = c * ST, ny = r * ST, v = null, x, y;
+    parts.forEach(function (p) {
+      for (y = 0; y < p.n; y++) for (x = 0; x < p.n; x++) { var u = p.x + x - ox, w = p.y + y - oy; if (u >= 0 && w >= 0 && u < c && w < r) cells[w * c + u] = p.cells[y * p.n + x]; }
+      if (!p.rock) return; if (!v) v = new Float32Array((nx + 1) * (ny + 1)).fill(-1);
+      var m = p.n * ST, bx = (p.x - ox) * ST, by = (p.y - oy) * ST;
+      for (y = Math.max(0, -by); y <= m && by + y <= ny; y++) for (x = Math.max(0, -bx); x <= m && bx + x <= nx; x++) v[(by + y) * (nx + 1) + bx + x] = p.rock[y * (m + 1) + x];
+    });
+    return { cells: cells, walls: walls(doc, v ? rockContour(v, nx, ny, ox, oy) : [], S), regions: regions(doc, S, cells) };
+  }
+  function rockContour(v, nx, ny, ox, oy) {   // 화면에 보이는(흔들린) 암벽 경계를 마칭 스퀘어로 추적
+    var st = 1 / ST, x, y, E = {};
     function link(a, b) { (E[a.id] = E[a.id] || { p: a.p, n: [] }).n.push(b.id); (E[b.id] = E[b.id] || { p: b.p, n: [] }).n.push(a.id); }
     for (y = 0; y < ny; y++) for (x = 0; x < nx; x++) {
       var a = v[y * (nx + 1) + x], b = v[y * (nx + 1) + x + 1], c = v[(y + 1) * (nx + 1) + x + 1], d = v[(y + 1) * (nx + 1) + x], code = (a > 0 ? 1 : 0) | (b > 0 ? 2 : 0) | (c > 0 ? 4 : 0) | (d > 0 ? 8 : 0);
       if (!code || code === 15) continue;
-      var top = { id: 'h' + x + ',' + y, p: [(x + a / (a - b)) * st, y * st] }, bot = { id: 'h' + x + ',' + (y + 1), p: [(x + d / (d - c)) * st, (y + 1) * st] }, lef = { id: 'v' + x + ',' + y, p: [x * st, (y + a / (a - d)) * st] }, rig = { id: 'v' + (x + 1) + ',' + y, p: [(x + 1) * st, (y + b / (b - c)) * st] };
+      var top = { id: 'h' + x + ',' + y, p: [ox + (x + a / (a - b)) * st, oy + y * st] }, bot = { id: 'h' + x + ',' + (y + 1), p: [ox + (x + d / (d - c)) * st, oy + (y + 1) * st] }, lef = { id: 'v' + x + ',' + y, p: [ox + x * st, oy + (y + a / (a - d)) * st] }, rig = { id: 'v' + (x + 1) + ',' + y, p: [ox + (x + 1) * st, oy + (y + b / (b - c)) * st] };
       switch (code) {
         case 1: case 14: link(lef, top); break; case 2: case 13: link(top, rig); break; case 4: case 11: link(rig, bot); break; case 8: case 7: link(bot, lef); break;
         case 3: case 12: link(lef, rig); break; case 6: case 9: link(top, bot); break;
@@ -457,11 +488,12 @@ var MapCore = (function () {
     ids.filter(function (i) { return E[i].n.length === 1; }).concat(ids).forEach(function (i) { if (!used[i]) { var p = walk(i); if (p.length > 7) paths.push(p); } });
     return paths;
   }
-  function walls(f, S) {             // Foundry 좌표(픽셀)의 벽 목록. 문이 놓인 곳의 벽은 끊는다
-    var segs = [], out = [];
+  function walls(doc, contours, S) { // Foundry 좌표(픽셀)의 벽 목록. 문이 놓인 곳의 벽은 끊고 지도 밖은 자른다
+    var segs = [], out = [], ox = doc.ox || 0, oy = doc.oy || 0, f = { walls: [], doors: [] }, tol = Math.max(doc.cols, doc.rows) > 60 ? .06 : .035;
+    doc.strokes.forEach(function (s) { var c = prep(s); if (c.wall && c.p.length > 1) (s.tool === 'door' ? f.doors : f.walls).push(c.p); });
     function push(p) { for (var i = 1; i < p.length; i++) segs.push([p[i - 1], p[i]]); }
-    rockContour(f).forEach(function (p) {
-      if (p[0] === p[p.length - 1] || Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1e-9) { var m = p.length >> 1; push(simplify(p.slice(0, m + 1), .035)); push(simplify(p.slice(m), .035)); } else push(simplify(p, .035));
+    contours.forEach(function (p) {
+      if (p[0] === p[p.length - 1] || Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1e-9) { var m = p.length >> 1; push(simplify(p.slice(0, m + 1), tol)); push(simplify(p.slice(m), tol)); } else push(simplify(p, tol));
     });
     f.walls.forEach(push);
     segs.forEach(function (s) {
@@ -473,26 +505,22 @@ var MapCore = (function () {
         if (Math.abs((mx - a[0]) * dy - (my - a[1]) * dx) / L > .3) return;
         var lo = Math.min(t0, t1), hi = Math.max(t0, t1), np = []; parts.forEach(function (p) { if (hi <= p[0] || lo >= p[1]) { np.push(p); return; } if (lo > p[0]) np.push([p[0], lo]); if (hi < p[1]) np.push([hi, p[1]]); }); parts = np;
       });
-      parts.forEach(function (p) { if ((p[1] - p[0]) * L > .02) out.push({ c: [a[0] + dx * p[0], a[1] + dy * p[0], a[0] + dx * p[1], a[1] + dy * p[1]].map(px), door: 0 }); });
+      parts.forEach(function (p) { if ((p[1] - p[0]) * L > .02) emit(a[0] + dx * p[0], a[1] + dy * p[0], a[0] + dx * p[1], a[1] + dy * p[1], 0); });
     });
-    f.doors.forEach(function (d) { out.push({ c: [d[0][0], d[0][1], d[1][0], d[1][1]].map(px), door: 1 }); });
-    function px(v) { return Math.round(v * S); }
+    f.doors.forEach(function (d) { emit(d[0][0], d[0][1], d[1][0], d[1][1], 1); });
+    function emit(x0, y0, x1, y1, door) {   // 지도 테두리로 자르기(리앙-바스키)
+      x0 -= ox; x1 -= ox; y0 -= oy; y1 -= oy; var t0 = 0, t1 = 1, dx = x1 - x0, dy = y1 - y0, P = [-dx, dx, -dy, dy], Q = [x0, doc.cols - x0, y0, doc.rows - y0];
+      for (var i = 0; i < 4; i++) { if (P[i] === 0) { if (Q[i] < 0) return; } else { var t = Q[i] / P[i]; if (P[i] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); } }
+      if (t0 < t1) out.push({ c: [x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1].map(function (v) { return Math.round(v * S); }), door: door });
+    }
     return out.filter(function (w) { return w.c[0] !== w.c[2] || w.c[1] !== w.c[3]; });
   }
 
   // ---------------------------------------------------------------- 7. 칸 판정과 영역 다각형
-  function cells(f) {                // 칸 안 25점의 다수결
-    var c = f.doc.cols, r = f.doc.rows, out = new Uint8Array(c * r);
-    for (var y = 0; y < r; y++) for (var x = 0; x < c; x++) {
-      var n = new Uint8Array(T.length), b = 0; for (var j = 0; j < 5; j++) for (var i = 0; i < 5; i++) n[classify(f, x + (i + .5) / 5, y + (j + .5) / 5).t]++;
-      for (var k = 0; k < n.length; k++) if (n[k] > n[b]) b = k; out[y * c + x] = b;
-    }
-    return out;
-  }
-  function regions(f, S, grid) {
-    var c = f.doc.cols, r = f.doc.rows, g = grid || cells(f), out = [];
+  function regions(doc, S, g) {
+    var c = doc.cols, r = doc.rows, out = [];
     for (var t = 0; t < T.length; t++) {
-      if (T[t].id === f.doc.base || t === ROCK) continue;
+      if (T[t].id === doc.base || t === ROCK) continue;
       var at = function (x, y) { return x >= 0 && y >= 0 && x < c && y < r && g[y * c + x] === t; }, next = {}, n = 0;
       var edge = function (x0, y0, x1, y1) { (next[x0 + ',' + y0] = next[x0 + ',' + y0] || []).push([x1, y1]); n++; };
       for (var y = 0; y < r; y++) for (var x = 0; x < c; x++) if (at(x, y)) { if (!at(x, y - 1)) edge(x, y, x + 1, y); if (!at(x + 1, y)) edge(x + 1, y, x + 1, y + 1); if (!at(x, y + 1)) edge(x + 1, y + 1, x, y + 1); if (!at(x - 1, y)) edge(x, y + 1, x, y); }
@@ -515,17 +543,29 @@ var MapCore = (function () {
     }
     return out;
   }
-  return { TERRAINS: T, F: F, build: build, render: render, classify: classify, cells: cells, walls: walls, regions: regions, smooth: smooth, wallPath: wallPath, segDist: segDist };
+  return { TERRAINS: T, F: F, build: build, render: render, classify: classify, survey: survey, finish: finish, smooth: smooth, wallPath: wallPath, segDist: segDist };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = MapCore;
 
-/* 워커로 실행됐을 때의 메시지 처리: {doc} 로 장을 만들고 {tile} 로 조각을 그린다 */
-if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
-  var _f = null, _v = -1;
-  self.onmessage = function (e) {
-    var m = e.data;
-    if (m.doc) { _f = MapCore.build(m.doc); _v = m.v; }
-    if (m.tile) { var t = m.tile, r = MapCore.render(_f, t.x, t.y, t.w, t.h, m.S); self.postMessage({ v: _v, tile: t, ground: r.ground, canopy: r.canopy }, [r.ground.buffer, r.canopy.buffer]); }
-    if (m.data) { var g = MapCore.cells(_f); self.postMessage({ v: _v, data: { cells: g, walls: MapCore.walls(_f, m.S), regions: MapCore.regions(_f, m.S, g) } }); }
+/* 작업 처리기. 워커 안에서도, 워커를 못 쓰는 화면에서도 같은 것을 쓴다.
+ *  sync   문서 바꾸기: 새 선만 받고 순서는 번호 목록으로 받는다(큰 지도에서도 전송량이 작다)
+ *  tile   구역 그리기   survey 구역 판정   finish 전체 벽·영역 */
+function MapWorker(post) {
+  var strokes = {}, doc = null, v = 0, cache = [];
+  function field(j) {
+    var key = j.x + ',' + j.y + ',' + j.n + ':' + j.need;
+    for (var i = 0; i < cache.length; i++) if (cache[i].key === key) { var c = cache.splice(i, 1)[0]; cache.push(c); return c.f; }
+    c = { key: key, f: MapCore.build(doc, [j.x, j.y, j.n, j.n]) }; cache.push(c); if (cache.length > 6) cache.shift(); return c.f;
+  }
+  return function (m) {
+    if (m.sync) { if (m.sync.reset) { strokes = {}; cache = []; } m.sync.add.forEach(function (s) { strokes[s.id] = s; }); doc = m.sync.meta; doc.strokes = m.sync.ids.map(function (i) { return strokes[i]; }); v = m.v; }
+    if (m.tile) {
+      var t = m.tile, S = t.S, W = t.n * S, r = MapCore.render(field(t), t.x * S, t.y * S, W, W, S), any = false;
+      for (var i = 3; i < r.canopy.length; i += 4) if (r.canopy[i]) { any = true; break; }
+      post({ job: m.job, v: v, tile: t, ground: r.ground, canopy: any ? r.canopy : null }, any ? [r.ground.buffer, r.canopy.buffer] : [r.ground.buffer]);
+    }
+    if (m.survey) post({ job: m.job, v: v, survey: MapCore.survey(field(m.survey), m.survey.x, m.survey.y, m.survey.n) });
+    if (m.finish) post({ job: m.job, v: v, finish: MapCore.finish(doc, m.finish.parts, m.finish.S) });
   };
 }
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) { var _h = MapWorker(function (m, t) { self.postMessage(m, t || []); }); self.onmessage = function (e) { _h(e.data); }; }

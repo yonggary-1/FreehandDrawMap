@@ -9,19 +9,37 @@ The user interface is in Korean only.
 ## Features
 
 - Draw areas, roads and rivers, walls and doors; terrain, trees and shadows are filled in.
-- Maps from 6×6 to 40×40 cells.
+- Maps from 6×6 to 200×200 cells. They can be resized later.
 - Save the map as an image (JPG).
-- Send the map to Foundry VTT as a scene with background, tree tiles, walls, doors and terrain regions.
+- Send the map to Foundry VTT as a scene with background, tree tiles, walls, doors and terrain regions (server edition).
+
+## Two editions
+
+| | Standalone Windows edition | Server edition |
+|---|---|---|
+| File | `drawmap.exe` | `drawmap-server-0.3.0.zip` |
+| Where it runs | On that PC only | On a NAS, opened from tablets and PCs |
+| Password | None | Set on first visit |
+| Foundry integration | No | Yes |
 
 ## Requirements
 
-- Server: any machine that runs Docker or Node.js 22. Written for Synology Container Manager.
+- Standalone edition: 64-bit Windows 10 or 11, with Edge or Chrome. So far it has been tested under Wine, not on real Windows.
+- Server edition: Docker on a 64-bit Intel/AMD NAS (written for Synology Container Manager). There is no ARM build.
 - Browser: a current Safari, Chrome or Edge.
 - Foundry VTT (optional): v13 or v14. Tested only against a mock of the Foundry API.
 
 ## Installation
 
-1. Unzip `drawmap-server-0.2.0.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
+**Standalone Windows edition**
+
+1. Put `drawmap.exe` in an empty folder and run it. Maps are saved in the `drawmap-data` folder next to it.
+2. The program is not code-signed. If "Windows protected your PC" appears, choose More info > Run anyway.
+3. Closing the window leaves the program running. To quit, right-click its icon in the notification area and choose 종료 (Quit).
+
+**Server edition (Synology)**
+
+1. Unzip `drawmap-server-0.3.0.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
 2. In Container Manager, create a project from that folder with the included `docker-compose.yml`.
 3. Open `http://NAS-address:30100` and set a password.
 4. For Foundry, install the module from `http://NAS-address:30100/foundry/module.json`.
@@ -37,9 +55,10 @@ When updating, keep the `data` folder: it holds your maps and password.
 
 ## Source
 
-- `editor/core.js`: the generation algorithm. It does not depend on the screen, so it can be ported to other platforms.
-- `editor/app.js`, `index.html`: pen input, display and saving.
-- `server.mjs`: the server (`node server.mjs`). `foundry/`: the Foundry module. `server/`: Docker files. In the NAS package, `server.mjs`, `editor/` and `foundry/` go in the `app` folder.
+- `web/editor/core.js`: the generation algorithm. It does not depend on the screen, so it can be ported to other platforms.
+- `web/editor/app.js`, `index.html`: pen input, display and saving.
+- `server.go`, `desktop.go`, `tray_windows.go`: server and Windows edition. `web/foundry/`: the Foundry module. `server/`: files for the NAS package.
+- `build.sh` builds both editions on Linux. It needs Go 1.24, gcc and `x86_64-w64-mingw32-windres`.
 - No third-party libraries are used.
 - Changes between versions: [CHANGELOG.md](CHANGELOG.md)
 
