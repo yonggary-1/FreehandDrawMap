@@ -17,7 +17,7 @@ The user interface is in Korean only.
 
 | | Standalone Windows edition | Server edition |
 |---|---|---|
-| File | `drawmap.exe` | `drawmap-server-0.3.0.zip` |
+| File | `drawmap.exe` | `drawmap-server-0.3.1.zip` |
 | Where it runs | On that PC only | On a NAS, opened from tablets and PCs |
 | Password | None | Set on first visit |
 | Foundry integration | No | Yes |
@@ -39,7 +39,7 @@ The user interface is in Korean only.
 
 **Server edition (Synology)**
 
-1. Unzip `drawmap-server-0.3.0.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
+1. Unzip `drawmap-server-0.3.1.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
 2. In Container Manager, create a project from that folder with the included `docker-compose.yml`.
 3. Open `http://NAS-address:30100` and set a password.
 4. For Foundry, install the module from `http://NAS-address:30100/foundry/module.json`.

@@ -89,7 +89,7 @@
     else { const A = new Set(prev.strokes), B = new Set(doc.strokes); for (const s of [...prev.strokes.filter(s => !B.has(s)), ...doc.strokes.filter(s => !A.has(s))]) for (const c of span(...bounds(s))) c.need = ver; }
     const add = doc.strokes.filter(s => !sent.has(s.id)); add.forEach(s => sent.add(s.id)); const msg = syncMsg(add, !!reset); pool.forEach(s => s.w.postMessage(msg));
     if (!prev || reset || prev.cols !== doc.cols || prev.rows !== doc.rows || prev.ox !== doc.ox || prev.oy !== doc.oy) fit();
-    $('title').textContent = doc.name; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
+    $('title').textContent = doc.name; $('dims').textContent = `${doc.cols}×${doc.rows}칸`; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     const big = Math.max(doc.cols, doc.rows) > 60; $('width').max = big ? 15 : 5;
     try { localStorage.setItem(KEY, JSON.stringify(doc)); } catch (e) { /* 저장 공간을 못 쓰면 그냥 진행 */ }
     window.claude?.hot?.snapshot?.(() => ({ doc })); refreshInfo(); pump(); paint();
@@ -131,7 +131,10 @@
     const r = view.getBoundingClientRect(), a = Math.max(X0, Math.floor(-cam.x / z)), b = Math.max(Y0, Math.floor(-cam.y / z)), c2 = Math.min(X1, Math.ceil((r.width - cam.x) / z)), d2 = Math.min(Y1, Math.ceil((r.height - cam.y) / z));
     if (show.cells && info) { vx.font = '600 .24px "IBM Plex Sans KR","Malgun Gothic",sans-serif'; vx.textAlign = 'center'; vx.textBaseline = 'middle';
       for (let y = b; y < d2; y++) for (let x = a; x < c2; x++) { const t = TER[info.cells[(y - Y0) * doc.cols + x - X0]]; vx.globalAlpha = .62; vx.fillStyle = t.color; vx.fillRect(x, y, 1, 1); if (z > 34 && t.id !== doc.base) { vx.globalAlpha = 1; vx.fillStyle = /snow|sand|dirt|grass|floor/.test(t.id) ? '#1a1a14' : '#fff'; vx.fillText(t.name, x + .5, y + .5); } } vx.globalAlpha = 1; }
-    if (show.grid) { const g = z > 7 ? 1 : 10; vx.beginPath(); for (let x = Math.ceil((a - X0) / g) * g + X0; x <= c2; x += g) { vx.moveTo(x, b); vx.lineTo(x, d2); } for (let y = Math.ceil((b - Y0) / g) * g + Y0; y <= d2; y += g) { vx.moveTo(a, y); vx.lineTo(c2, y); } vx.strokeStyle = '#0a120f59'; vx.lineWidth = 1 / z; vx.stroke(); }
+    if (show.grid) {                 // 한 칸 선은 늘 보이고(아주 멀면 흐리게), 큰 지도에서는 10칸마다 굵은 선을 더한다
+      const rows = (g, style, wide) => { vx.beginPath(); for (let x = Math.ceil((a - X0) / g) * g + X0; x <= c2; x += g) { vx.moveTo(x, b); vx.lineTo(x, d2); } for (let y = Math.ceil((b - Y0) / g) * g + Y0; y <= d2; y += g) { vx.moveTo(a, y); vx.lineTo(c2, y); } vx.strokeStyle = style; vx.lineWidth = wide / z; vx.stroke(); };
+      if (z > 2.2) rows(1, `rgba(10,18,15,${Math.min(.35, .1 + z * .02)})`, Math.min(1, .3 + z * .07)); if (Math.max(doc.cols, doc.rows) > 40) rows(10, '#0a120f99', z > 7 ? 2 : 1.3);
+    }
     if (pending.length) {            // 아직 안 채워진 구역에서만 미리보기를 보여 준다
       vx.save(); vx.beginPath(); vx.rect(0, 0, 0, 0); for (const c of vis) if (!LODS.some(S => fresh(c, S))) vx.rect(c.i * N, c.j * N, N, N); vx.clip(); pending.forEach(s => ink(s)); vx.restore();
     }
@@ -222,10 +225,11 @@
   $('openNew').onclick = () => { $('dNew').returnValue = ''; $('dNew').showModal(); };
   $('dNew').onclose = () => { if ($('dNew').returnValue !== 'ok') return; const old = doc; load({ v: 1, uid: uid(), name: $('nName').value.trim() || '새 지도', cols: num($('nCols'), 24), rows: num($('nRows'), 16), base: $('nBase').value, seed: Math.random() * 1e6 | 0, density: 1, strokes: [] }); past = [old]; $('undo').disabled = false; $('hint').hidden = true; edited(); };
   $('openSet').onclick = () => { $('sName').value = doc.name; $('sBase').value = doc.base; $('sDen').value = doc.density; $('sCols').value = doc.cols; $('sRows').value = doc.rows; $('dSet').showModal(); };
-  $('resize').onclick = () => {      // 그림 좌표는 그대로 두고 지도 창만 옮긴다. 줄였다가 다시 늘리면 그린 것이 그대로 나온다
+  function resizeMap() {             // 그림 좌표는 그대로 두고 지도 창만 옮긴다. 줄였다가 다시 늘리면 그린 것이 그대로 나온다
     const cols = num($('sCols'), doc.cols), rows = num($('sRows'), doc.rows), a = $('sSide').value, k = a === 'all' ? .5 : a === 'lt' ? 1 : 0; $('sCols').value = cols; $('sRows').value = rows;
     if (cols !== doc.cols || rows !== doc.rows) commit({ ...doc, cols, rows, ox: ox() - Math.floor((cols - doc.cols) * k), oy: oy() - Math.floor((rows - doc.rows) * k) });
-  };
+  }
+  $('dSet').onclose = () => { if ($('dSet').returnValue === 'ok') resizeMap(); $('dSet').returnValue = ''; };
   document.querySelectorAll('[data-size]').forEach(b => b.onclick = () => { [$('nCols').value, $('nRows').value] = b.dataset.size.split('x'); });
   $('sName').onchange = e => commit({ ...doc, name: e.target.value.trim() || doc.name });
   $('sBase').onchange = e => commit({ ...doc, base: e.target.value });
@@ -349,7 +353,7 @@
   $('apply').onclick = e => run(e.target, 'Foundry로 보내는 중입니다.', async () => { if (!doc.uid) { setDoc({ ...doc, uid: uid() }); } await flush(true); const id = doc.uid, st = uid(), p = await pack(async (name, b) => { name = st + '-' + name; await call(`maps/${id}/scene/${name}`, 'PUT', b); return name; }, say); await call('maps/' + id + '/scene', 'PUT', p); return '보냈습니다. Foundry에 GM으로 접속해 있으면 적용할지 묻는 창이 뜹니다.'; });
   async function connect() {
     let i; try { i = await api('info'); } catch (e) { return; } if (!i.version) return;      // 서버 없이 연 화면
-    srv.on = true; srv.token = LS.get('token'); srv.revs = LS.get('revs', {});
+    $('ver').textContent = '버전 ' + i.version; srv.on = true; srv.token = LS.get('token'); srv.revs = LS.get('revs', {});
     const key = /^#k=([\w-]+)$/.exec(location.hash); if (key) { history.replaceState(null, '', location.pathname); try { srv.token = (await api('login', 'POST', { key: key[1] })).token; LS.set('token', srv.token); i.setup = false; } catch (e) { /* 아래에서 로그인 창 */ } }
     if (i.desktop) { srv.solo = true; desktop(); }
     for (const id of ['openList', 'apply', 'state']) $(id).hidden = false; $('savePkg').classList.remove('go');

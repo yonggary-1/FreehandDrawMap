@@ -17,7 +17,7 @@ FreehandDrawMap(펜 지도 제작기)은 펜이나 손가락으로 경계를 그
 
 | | Windows 단독 실행판 | 서버판 |
 |---|---|---|
-| 파일 | `drawmap.exe` | `drawmap-server-0.3.0.zip` |
+| 파일 | `drawmap.exe` | `drawmap-server-0.3.1.zip` |
 | 쓰는 곳 | 그 PC에서만 | NAS에서 실행하고 태블릿과 PC에서 접속 |
 | 비밀번호 | 없음 | 처음 접속할 때 정함 |
 | Foundry 연동 | 없음 | 있음 |
@@ -39,7 +39,7 @@ FreehandDrawMap(펜 지도 제작기)은 펜이나 손가락으로 경계를 그
 
 **서버판 (시놀로지)**
 
-1. `drawmap-server-0.3.0.zip`을 풀어 `drawmap-server` 폴더를 `docker` 공유 폴더에 올립니다.
+1. `drawmap-server-0.3.1.zip`을 풀어 `drawmap-server` 폴더를 `docker` 공유 폴더에 올립니다.
 2. Container Manager에서 그 폴더로 프로젝트를 만들고, 들어 있는 `docker-compose.yml`을 사용합니다.
 3. `http://나스주소:30100`을 열고 비밀번호를 정합니다.
 4. Foundry에서는 `http://나스주소:30100/foundry/module.json`으로 모듈을 설치합니다.

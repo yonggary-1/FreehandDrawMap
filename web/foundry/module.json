@@ -2,7 +2,7 @@
   "id": "drawmap",
   "title": "펜 지도 제작기 (DrawMap)",
   "description": "독립 실행되는 펜 지도 서버에서 지도를 받아 장면으로 만듭니다. 배경 그림, 위층 나무 타일, 벽, 문, 지형 리전을 함께 넣습니다.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "authors": [
     {
       "name": "yonggary-1"

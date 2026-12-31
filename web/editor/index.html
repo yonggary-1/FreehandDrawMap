@@ -30,11 +30,12 @@ header{grid-column:1/-1;display:flex;gap:4px;align-items:center;padding:4px 8px;
 header>*{flex:none}
 header h1{font-size:16px;margin:0 4px 0 6px;font-weight:600;max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 header i{flex:1 1 0}
+#dims{font-size:13px;color:var(--dim);white-space:nowrap;flex:none;padding-right:6px}
 #state{font-size:13px;color:var(--dim);padding:0 6px}
 header svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 </style>
 <header>
-  <h1 id="title">지도</h1>
+  <h1 id="title">지도</h1><small id="dims"></small>
   <button id="undo" aria-label="되돌리기"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
   <button id="redo" aria-label="다시 하기"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
   <button id="vGrid" aria-pressed="true">격자</button>
@@ -95,7 +96,7 @@ dialog .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #list small{display:block;color:var(--dim);font-size:13px}
 #dList{width:min(620px,calc(100vw - 32px))}
 #lMsg{color:#ffb39f;min-height:1.4em}
-.sizes{margin:0 0 4px!important}.end{align-items:end}.end>.f{margin:0}.line{border:1px solid var(--line)}
+.sizes{margin:0 0 4px!important}
 textarea{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%;min-height:64px;resize:vertical;-webkit-user-select:text;user-select:text}
 .solo #dOut .c,.solo #savePkg,.solo #openPkg,.solo #apply{display:none}#tMsg{color:var(--ink);min-height:1.4em}
 #outMsg{min-height:1.4em;color:var(--ink)}
@@ -111,10 +112,10 @@ textarea{font:inherit;color:inherit;background:var(--field);border:1px solid var
   <label class="f">이름<input id="sName" maxlength="60"></label>
   <label class="f">바탕 지형<select id="sBase"></select></label>
   <div class="two"><label class="f">가로 칸 (6~200)<input id="sCols" type="number" inputmode="numeric" min="6" max="200"></label><label class="f">세로 칸 (6~200)<input id="sRows" type="number" inputmode="numeric" min="6" max="200"></label></div>
-  <div class="two end"><label class="f">늘리거나 줄일 쪽<select id="sSide"><option value="rb">오른쪽과 아래</option><option value="all">사방 고르게</option><option value="lt">왼쪽과 위</option></select></label><button type="button" id="resize" class="line">크기 바꾸기</button></div>
+  <label class="f">늘리거나 줄일 쪽<select id="sSide"><option value="rb">오른쪽과 아래</option><option value="all">사방 고르게</option><option value="lt">왼쪽과 위</option></select></label>
   <p>줄여서 잘린 부분도 지워지지 않습니다. 다시 늘리면 그대로 나옵니다.</p>
   <label class="f">나무와 바위의 양<input id="sDen" type="range" min="0" max="2" step="0.1"></label>
-  <div class="r"><button type="button" id="reseed">무늬와 배치 다시 뽑기</button><button value="ok" class="go">닫기</button></div></form></dialog>
+  <div class="r"><button type="button" id="reseed">무늬와 배치 다시 뽑기</button><button value="ok" class="go">적용하고 닫기</button></div><p id="ver"></p></form></dialog>
 <dialog id="dOut"><form method="dialog"><h2>Foundry로 보내기</h2>
   <label class="c"><input id="oTree" type="checkbox" checked>나무 윗부분을 위층 타일로 분리</label>
   <label class="c"><input id="oWall" type="checkbox" checked>벽과 문 포함</label>
