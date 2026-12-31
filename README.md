@@ -10,14 +10,15 @@ The user interface is in Korean only.
 
 - Draw areas, roads and rivers, walls and doors; terrain, trees and shadows are filled in.
 - Maps from 6×6 to 200×200 cells. They can be resized later.
-- Save the map as an image (JPG).
+- Sketch mode: draw with outlines and terrain names only, then finish with the Render button.
+- Save the map as an image (JPG) or as a small map file that other devices can open.
 - Send the map to Foundry VTT as a scene with background, tree tiles, walls, doors and terrain regions (server edition).
 
 ## Two editions
 
 | | Standalone Windows edition | Server edition |
 |---|---|---|
-| File | `drawmap.exe` | `drawmap-server-0.3.1.zip` |
+| File | `drawmap.exe` | `drawmap-server-0.4.0.zip` |
 | Where it runs | On that PC only | On a NAS, opened from tablets and PCs |
 | Password | None | Set on first visit |
 | Foundry integration | No | Yes |
@@ -39,7 +40,7 @@ The user interface is in Korean only.
 
 **Server edition (Synology)**
 
-1. Unzip `drawmap-server-0.3.1.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
+1. Unzip `drawmap-server-0.4.0.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
 2. In Container Manager, create a project from that folder with the included `docker-compose.yml`.
 3. Open `http://NAS-address:30100` and set a password.
 4. For Foundry, install the module from `http://NAS-address:30100/foundry/module.json`.
@@ -52,6 +53,8 @@ When updating, keep the `data` folder: it holds your maps and password.
 
 1. Pick a terrain in the palette and a tool: area, road/river, wall, door or eraser.
 2. Draw with a pen, finger or mouse. Two fingers move and zoom the map; a two-finger tap undoes.
+3. In sketch mode, press 렌더 (Render) to finish the map.
+4. Use 저장 (Save) and 불러오기 (Load), or 그림 저장 / Foundry로 to export.
 
 ## Source
 

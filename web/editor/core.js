@@ -15,6 +15,8 @@
  *  5. scatter    격자마다 난수로 나무·바위 배치(부분 수정해도 나머지는 그대로)
  *  6. walls      암벽 거리장의 등고선 → 선분, 그린 벽과 문
  *  7. regions    칸별 다수결 지형 → 다각형
+ *
+ * ART: 그림이 달라지는 수정을 하면 올린다. 기기에 저장해 둔 예전 그림을 쓰지 않게 된다
  */
 var MapCore = (function () {
   'use strict';
@@ -25,19 +27,20 @@ var MapCore = (function () {
 
   // ---------------------------------------------------------------- 지형 목록
   var T = [
-    { id: 'grass',  name: '풀밭',   color: '#7f9a4c', soft: .10 },
-    { id: 'forest', name: '숲',     color: '#3f6b35', soft: .16 },
-    { id: 'dirt',   name: '흙길',   color: '#a98559', soft: .09 },
-    { id: 'sand',   name: '모래',   color: '#dcc084', soft: .10 },
-    { id: 'water',  name: '물',     color: '#3b86a0', soft: .012 },
-    { id: 'swamp',  name: '늪',     color: '#5d6b43', soft: .10 },
-    { id: 'snow',   name: '눈',     color: '#e6eef2', soft: .10 },
-    { id: 'lava',   name: '용암',   color: '#e2531f', soft: .012 },
-    { id: 'floor',  name: '돌바닥', color: '#9a958a', soft: .014 },
-    { id: 'rock',   name: '암벽',   color: '#4d4742', soft: .012 }
+    { id: 'grass',  name: '풀밭',   color: '#7f9a4c', ink: '#5d7a2c', soft: .10 },
+    { id: 'forest', name: '숲',     color: '#3f6b35', ink: '#24561f', soft: .16 },
+    { id: 'dirt',   name: '흙길',   color: '#a98559', ink: '#8a5522', soft: .09 },
+    { id: 'sand',   name: '모래',   color: '#dcc084', ink: '#a67c1c', soft: .10 },
+    { id: 'water',  name: '물',     color: '#3b86a0', ink: '#14689a', soft: .012 },
+    { id: 'swamp',  name: '늪',     color: '#5d6b43', ink: '#46552a', soft: .10 },
+    { id: 'snow',   name: '눈',     color: '#e6eef2', ink: '#5f8398', soft: .10 },
+    { id: 'lava',   name: '용암',   color: '#e2531f', ink: '#cc3a0e', soft: .012 },
+    { id: 'floor',  name: '돌바닥', color: '#9a958a', ink: '#5f5a52', soft: .014 },
+    { id: 'rock',   name: '암벽',   color: '#4d4742', ink: '#2f2a27', soft: .012 },
+    { id: 'mountain', name: '산',   color: '#8d8168', ink: '#6d4a2c', soft: .12 }
   ];
   var IDX = {}; T.forEach(function (t, i) { IDX[t.id] = i; });
-  var GRASS = 0, FOREST = 1, DIRT = 2, SAND = 3, WATER = 4, SWAMP = 5, SNOW = 6, LAVA = 7, FLOOR = 8, ROCK = 9;
+  var GRASS = 0, FOREST = 1, DIRT = 2, SAND = 3, WATER = 4, SWAMP = 5, SNOW = 6, LAVA = 7, FLOOR = 8, ROCK = 9, MOUNT = 10;
 
   // ---------------------------------------------------------------- 난수·노이즈
   function hash(x, y, k) {           // 정수 좌표 → 0..1, 어느 언어에서나 32비트 정수 연산
@@ -51,8 +54,9 @@ var MapCore = (function () {
 
   function buildTextures() {         // 이어 붙일 수 있는 512² 노이즈 3장을 한 번만 만든다
     if (tex) return tex;
-    var N = new Float32Array(NS * NS), D = new Float32Array(NS * NS), W = new Float32Array(NS * NS), x, y, o;
-    for (o = 0; o < 6; o++) {        // 주기 8,16,…256 의 그래디언트 노이즈 합
+    var L = null, N = new Float32Array(NS * NS), D = new Float32Array(NS * NS), W = new Float32Array(NS * NS), x, y, o;
+    for (o = 0; o < 6; o++) {
+      if (o === 2) L = N.slice();    // 굵은 굴곡만 있는 노이즈(산의 능선용). 아래는 주기 8,16,…256 의 그래디언트 노이즈 합
       var per = 8 << o, cell = NS / per, amp = Math.pow(.55, o), gx = new Float32Array(per * per), gy = new Float32Array(per * per);
       for (y = 0; y < per; y++) for (x = 0; x < per; x++) { var a = hash(x, y, 91 + o) * 6.2831853; gx[y * per + x] = Math.cos(a); gy[y * per + x] = Math.sin(a); }
       for (y = 0; y < NS; y++) {
@@ -79,7 +83,7 @@ var MapCore = (function () {
       }
       W[y * NS + x] = (Math.sqrt(d2) - Math.sqrt(d1)) / cs;
     }
-    return (tex = { N: N, D: D, W: W });
+    return (tex = { N: N, D: D, W: W, L: L });
   }
   function smp(A, u, v) {
     var iu = Math.floor(u), iv = Math.floor(v), fu = u - iu, fv = v - iv;
@@ -161,6 +165,15 @@ var MapCore = (function () {
     return p.filter(function (q, i) { return !i || q[0] !== p[i - 1][0] || q[1] !== p[i - 1][1]; });
   }
 
+  function snapCells(s) {            // 밑그림에서 쓰는 격자 맞춤 결과: { x, y, w, h, m(칸마다 0/1) }
+    var c = prep(s), x = Math.floor(c.b[0]) - 1, y = Math.floor(c.b[1]) - 1, w = Math.ceil(c.b[2]) + 1 - x, h = Math.ceil(c.b[3]) + 1 - y, k = new Uint8Array(w * F * h * F), out = new Uint8Array(w * h);
+    var p = c.p.map(function (q) { return [q[0] - x, q[1] - y, q[2]]; });
+    if (s.tool === 'area') fillPolygon(k, w * F, h * F, p); else fillBand(k, w * F, h * F, p, s.width);
+    snapMask(k, w * F, h * F, w, h, s.tool === 'area' ? .5 : .4);
+    for (var j = 0; j < h; j++) for (var i = 0; i < w; i++) out[j * w + i] = k[j * F * w * F + i * F];
+    return { x: x, y: y, w: w, h: h, m: out };
+  }
+
   // ---------------------------------------------------------------- 2. 거리장
   function edt(f, w, h) {            // 정확한 유클리드 거리 제곱 변환 (Felzenszwalb & Huttenlocher)
     var n = Math.max(w, h), v = new Int32Array(n), z = new Float64Array(n + 1), g = new Float64Array(n);
@@ -207,12 +220,13 @@ var MapCore = (function () {
       var A = s.snap ? .025 : t === FLOOR ? .06 : .15;
       for (i = 0; i < m.length; i++) if (m[i]) { type[i] = t; amp[i] = A; }
     });
-    boxBlur(amp, w, h, 6); boxBlur(amp, w, h, 6);
-    var present = [], sd = [], seen = new Uint8Array(T.length), a = new Float64Array(w * h), d = new Float64Array(w * h);
-    for (i = 0; i < type.length; i++) seen[type[i]] = 1;
+    var present = [], sd = [], seen = new Uint8Array(T.length), kinds = 0, a, d;
+    for (i = 0; i < type.length; i++) if (!seen[type[i]]) { seen[type[i]] = 1; kinds++; }
+    if (kinds > 1) { boxBlur(amp, w, h, 6); boxBlur(amp, w, h, 6); a = new Float64Array(w * h); d = new Float64Array(w * h); }
     for (k = 0; k < T.length; k++) {
       if (!seen[k]) continue;
       var out = new Float32Array(w * h);
+      if (kinds === 1) { present.push(k); sd.push(out.fill(REACH)); break; }   // 지형이 하나뿐인 구역은 거리 계산이 필요 없다
       for (i = 0; i < type.length; i++) if (type[i] === k) { d[i] = 1e7; a[i] = 0; } else { a[i] = 1e7; d[i] = 0; }
       edt(a, w, h); edt(d, w, h);
       for (i = 0; i < out.length; i++) out[i] = clamp((Math.sqrt(d[i]) - Math.sqrt(a[i]) + (type[i] === k ? -.5 : .5)) / F, -REACH, REACH);
@@ -237,6 +251,7 @@ var MapCore = (function () {
     qx = x + smp(tex.N, x * 44 + s, y * 44) * A * 1.7; qy = y + smp(tex.N, x * 44 + 211, y * 44 + 97 + s) * A * 1.7;
   }
   function classify(f, x, y) {       // 지점의 지형과 경계까지 여유
+    if (f.present.length === 1) return { t: f.present[0], d: REACH };
     warp(f, x, y); var best = -9, bi = 0;
     for (var k = 0; k < f.present.length; k++) { var v = bil(f, f.sd[k], qx, qy); if (v > best) { best = v; bi = k; } }
     return { t: f.present[bi], d: best };
@@ -245,8 +260,14 @@ var MapCore = (function () {
   // ---------------------------------------------------------------- 4. 지형 색
   var R = 0, G = 0, B = 0, DET = 1;  // DET: 작게 그릴 때 잔무늬를 줄이는 정도
   function mix(r, g, b, t) { R += (r - R) * t; G += (g - G) * t; B += (b - B) * t; }
+  var hx = 0, hy = 0;                // 산에서 쓰는 경계 거리의 기울기(안쪽으로 갈수록 +)
+  function peak(x, y, d) {           // 산의 높이 0..1.4
+    var u = x + rot(tex.N, x, y, 14, 60) * .55, v = y + rot(tex.N, x, y, 14, 260) * .55, a = 1 - Math.abs(rot(tex.L, u, v, 14, 210)) * 2.1, b = 1 - Math.abs(rot(tex.L, v, u, 34, 77)) * 2.2, up = step(-.1, 2.2, d);
+    a = a < 0 ? 0 : a; b = b < 0 ? 0 : b; return up * (.12 + .74 * a + .30 * b * (.3 + a) + rot(tex.N, x, y, 60, 9) * .10);
+  }
   function shade(t, x, y, d, seed) {
-    var n = smp(tex.N, x * 26 + 40, y * 26 + 9), m = rot(tex.N, x, y, 150, 60) * DET, e = rot(tex.D, x, y, 120, 0) * DET, L = 1, v;
+    var big = rot(tex.N, x, y, 5.3, 123), wob = rot(tex.N, x, y, 1.9, 301) * 150;   // 큰 얼룩과 느린 흔들림: 넓은 지도에서 같은 무늬가 되풀이되어 보이지 않게
+    var n = smp(tex.N, x * 26 + 40 + wob, y * 26 + 9 - wob * .7) * .85 + big * .5, m = rot(tex.N, x, y, 150, 60) * DET, e = rot(tex.D, x, y, 120, 0) * DET, L = 1, v;
     switch (t) {
       case GRASS:
         R = 122; G = 146; B = 70; mix(88, 122, 56, step(-.1, .55, n)); mix(160, 162, 88, step(.1, .7, -n) * .7);
@@ -280,6 +301,11 @@ var MapCore = (function () {
         L = .96 + m * .10 + e * .2 + (step(.075, .03, Math.min(u / 1.12, w / 1.5)) * .12) - step(.075, .03, Math.min((1 - u) / 1.12, (1 - w) / 1.5)) * .10;
         mix(62, 57, 52, step(.030, .012, ed) * .85); mix(92, 104, 66, step(.25, .7, n) * step(.10, .02, ed) * .5); break;
       }
+      case MOUNT: {                  // 산: 가장자리에서 솟는 높이 + 능선 무늬. 높이 차이로 왼쪽 위 빛을 받는다
+        var q = .11, h0 = peak(x, y, d), sl = clamp((h0 * 2 - peak(x + q, y, d - hx * q) - peak(x, y + q, d - hy * q)) / q, -1.7, 1.7);
+        R = 138; G = 126; B = 98; mix(112, 128, 72, step(.46, .16, h0) * .8); mix(150, 142, 130, step(.55, .95, h0)); mix(238, 243, 247, step(.98, 1.12, h0 + m * .10) * .9);
+        L = clamp(1 - sl * .62, .4, 1.5) * (1 + m * .15 + e * .3); break;
+      }
       default:                       // ROCK
         R = 116; G = 106; B = 96; mix(90, 84, 80, step(-.4, .4, n)); v = smp(tex.W, x * 30 + n * 14, y * 30 + n * 9);
         L = 1 + m * .2 + e * .42 - step(.10, .0, v) * .30; L *= 1 - .52 * step(.15, 1.5, d);
@@ -301,6 +327,7 @@ var MapCore = (function () {
     lay(.98, 100, function (x, y, t, d, p, s, a) {
       if (t === FOREST && d > .16 && p < .92 * den) add(p < .16 ? 1 : 0, x, y, Math.min(.42 + s * .42, .34 + d * .5), a, s);
       else if (t === SNOW && d > .4 && p < .17 * den) add(1, x, y, .4 + s * .3, a, 1 + s);
+      else if (t === MOUNT && d > .12 && d < 1.1 && p < .34 * den * (1.15 - d)) add(1, x, y, .34 + s * .26, a, s);
       else if (t === SWAMP && d > .3 && p < .13 * den) add(7, x, y, .42 + s * .2, a, s);
       else if (t === GRASS && d > .7 && p < .022 * den) add(0, x, y, .5 + s * .3, a, s);
     });
@@ -309,6 +336,7 @@ var MapCore = (function () {
       else if (t === FOREST && d > .05 && p < .30 * den) add(2, x, y, .13 + s * .16, a, s);
       else if (t === SAND && d > .2 && p < .05 * den) add(3, x, y, .07 + s * .14, a, s);
       else if (t === SNOW && d > .2 && p < .05 * den) add(3, x, y, .10 + s * .18, a, s);
+      else if (t === MOUNT && d > .3 && p < .10 * den) add(3, x, y, .08 + s * .2, a, s);
       else if (t === DIRT && d > .12 && p < .06 * den) add(3, x, y, .05 + s * .07, a, s);
       else if (t === FLOOR && d > .03 && d < .55 && p < .16 * den) add(3, x, y, .05 + s * .11, a, s);
       else if (t === WATER && d > .28 && d < 1 && p < .05 * den) add(5, x, y, .11 + s * .10, a, s);
@@ -327,9 +355,10 @@ var MapCore = (function () {
     var P = f.present, np = P.length, sv = f.sv; DET = clamp(S / 50, .25, 1);
     for (py = 0; py < H; py++) for (px = 0; px < W; px++) {
       var x = (X + px + .5) / S, y = (Y + py + .5) / S, b1 = -9, b2 = -9, i1 = 0, i2 = 0;
-      warp(f, x, y); var wx = qx, wy = qy;
-      for (k = 0; k < np; k++) { var v = sv[k] = bil(f, f.sd[k], wx, wy); if (v > b1) { b2 = b1; i2 = i1; b1 = v; i1 = k; } else if (v > b2) { b2 = v; i2 = k; } }
+      var wx = x, wy = y; if (np > 1) { warp(f, x, y); wx = qx; wy = qy; } else { b1 = REACH; b2 = -REACH; }
+      if (np > 1) for (k = 0; k < np; k++) { var v = sv[k] = bil(f, f.sd[k], wx, wy); if (v > b1) { b2 = b1; i2 = i1; b1 = v; i1 = k; } else if (v > b2) { b2 = v; i2 = k; } }
       var t1 = P[i1], t2 = P[i2], half = (b1 - b2) / 2;
+      if (t1 === MOUNT) { hx = hy = 0; if (np > 1 && half < REACH - .05) { v = f.sd[i1]; hx = (bil(f, v, wx - .12, wy) - bil(f, v, wx + .12, wy)) / .24; hy = (bil(f, v, wx, wy - .12) - bil(f, v, wx, wy + .12)) / .24; } }
       shade(t1, x, y, half, f.seed);
       if (np > 1) {
         var w = Math.max(.5 / S, Math.min(T[t1].soft, T[t2].soft)), n = w > .05 ? smp(tex.N, x * 210, y * 210 + 33) * w * .9 : 0;
@@ -543,7 +572,7 @@ var MapCore = (function () {
     }
     return out;
   }
-  return { TERRAINS: T, F: F, build: build, render: render, classify: classify, survey: survey, finish: finish, smooth: smooth, wallPath: wallPath, segDist: segDist };
+  return { TERRAINS: T, F: F, ART: 4, prep: prep, simplify: simplify, snapCells: snapCells, build: build, render: render, classify: classify, survey: survey, finish: finish, smooth: smooth, wallPath: wallPath, segDist: segDist };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = MapCore;
 

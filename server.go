@@ -38,7 +38,7 @@ import (
 	"time"
 )
 
-const version = "0.3.1"
+const version = "0.4.0"
 
 //go:embed web
 var web embed.FS
@@ -510,6 +510,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(e)
 		return
 	}
+	if code, bare := out.(int); bare {
+		w.WriteHeader(code)
+		return
+	}
 	if b, raw := out.([]byte); raw {
 		h.Set("Content-Type", kind)
 		w.Write(b)
@@ -555,6 +559,11 @@ func (s *server) route(w http.ResponseWriter, r *http.Request) (string, any, err
 	}
 	if okFile.MatchString(name) {
 		if b, err := web.ReadFile("web/editor/" + name); err == nil {
+			h := sha256.Sum256(b) // 바뀌지 않은 파일은 다시 보내지 않는다
+			w.Header().Set("ETag", `"`+hex.EncodeToString(h[:8])+`"`)
+			if r.Header.Get("If-None-Match") == w.Header().Get("ETag") {
+				return "", http.StatusNotModified, nil
+			}
 			return types[filepath.Ext(name)], b, nil
 		}
 	}
