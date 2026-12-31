@@ -1,0 +1,17 @@
+펜 지도 서버 0.2.0 설치 (시놀로지 NAS)
+
+1. File Station에서 docker 공유 폴더 안에 drawmap-server 폴더를 통째로 올립니다.
+2. Container Manager > 프로젝트 > 생성
+   - 프로젝트 이름: drawmap
+   - 경로: 방금 올린 drawmap-server 폴더
+   - 이미 있는 docker-compose.yml을 사용한다고 고르고 끝까지 진행합니다.
+3. 브라우저에서 http://나스주소:30100 을 엽니다. 처음 접속하면 비밀번호를 정합니다.
+4. Foundry 설정 화면 > 애드온 모듈 > 모듈 설치 > 아래쪽 매니페스트 URL 칸에
+   http://나스주소:30100/foundry/module.json 을 넣고 설치합니다.
+   (예전 drawmap 0.1.0을 설치했다면 먼저 제거하세요.)
+
+알아둘 것
+- 공유기에서 30100 포트를 외부로 열지 마세요. 밖에서는 Tailscale로 접속하세요.
+- 비밀번호를 잊으면 data 폴더의 auth.json을 지우고 컨테이너를 다시 시작한 뒤 새로 정합니다. 지도는 그대로 있습니다.
+- 백업은 data 폴더만 복사하면 됩니다.
+- Foundry를 https로 연다면 이 서버도 시놀로지 역방향 프록시로 https 주소를 만들어 줘야 합니다.

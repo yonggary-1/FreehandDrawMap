@@ -1,0 +1,8 @@
+.drawmap-row{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px}
+.drawmap-row button{flex:1 1 auto}
+.drawmap-panel{width:min(460px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px;border:1px solid #33504a;border-radius:10px;background:#1b2d2a;color:#eef4ef}
+.drawmap-panel::backdrop{background:#0008}
+.drawmap-panel h2{margin:0 0 12px;border:0;font-size:20px}
+.drawmap-panel>div{display:grid;gap:6px;margin-bottom:12px}
+.drawmap-panel button{display:flex;gap:10px;align-items:center;width:100%;height:auto;min-height:40px;padding:6px 10px;background:#25403b;color:inherit;text-align:start}
+.drawmap-panel img{width:84px;height:56px;object-fit:cover;border:0;border-radius:4px;flex:none}

@@ -1,5 +1,0 @@
-.drawmap-row{display:flex;gap:4px;padding:4px 8px}
-.drawmap-row button{flex:1}
-#drawmap-overlay{position:fixed;inset:0;z-index:10000;background:#0d1716;display:grid;grid-template-rows:auto 1fr}
-#drawmap-overlay>button{justify-self:end;width:auto;margin:4px 8px;padding:4px 16px;height:auto;min-height:36px}
-#drawmap-overlay>iframe{width:100%;height:100%;border:0}

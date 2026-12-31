@@ -4,7 +4,6 @@
   const TER = MapCore.TERRAINS, terOf = id => TER.find(t => t.id === id);
   const view = $('view'), vx = view.getContext('2d'), ground = document.createElement('canvas'), canopy = document.createElement('canvas');
   const gx = ground.getContext('2d'), cx = canopy.getContext('2d');
-  const embed = window.parent !== window && /[?&]embed=1/.test(location.search);
   let doc, past = [], future = [], ver = 0, info = null, pending = [], cam = { x: 0, y: 0, z: 1 }, dpr = 1;
   let tool = 'area', terrain = 'water', snap = false, widths = { band: 1.5, erase: 1.2 }, show = { grid: true, cells: false, walls: false, trees: true };
 
@@ -71,9 +70,10 @@
     try { localStorage.setItem(KEY, JSON.stringify(doc)); } catch (e) { /* 저장 공간을 못 쓰면 그냥 진행 */ }
     window.claude?.hot?.snapshot?.(() => ({ doc })); pump(); paint();
   }
-  function commit(next) { past.push(doc); if (past.length > 200) past.shift(); future = []; setDoc(next); }
-  function undo() { if (!past.length) return; future.push(doc); pending = []; setDoc(past.pop()); }
-  function redo() { if (!future.length) return; past.push(doc); setDoc(future.pop()); }
+  let edited = () => {};             // 서버에 연결되면 자동 저장으로 바뀐다
+  function commit(next) { if (!next.uid) next = { ...next, uid: uid() }; past.push(doc); if (past.length > 200) past.shift(); future = []; setDoc(next); edited(); }
+  function undo() { if (!past.length) return; future.push(doc); pending = []; setDoc(past.pop()); edited(); }
+  function redo() { if (!future.length) return; past.push(doc); setDoc(future.pop()); edited(); }
   function load(d) { past = []; future = []; pending = []; setDoc(d, true); }
   function valid(d) { return d && d.v === 1 && d.cols >= 6 && d.cols <= 40 && d.rows >= 6 && d.rows <= 40 && terOf(d.base) && Array.isArray(d.strokes) && d.strokes.every(s => Array.isArray(s.pts) && s.pts.length && s.pts.every(p => p.every(Number.isFinite))); }
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -187,7 +187,7 @@
   // ------------------------------------------------ 창
   const num = (el, d) => Math.max(6, Math.min(40, Math.round(+el.value) || d));
   $('openNew').onclick = () => { $('dNew').returnValue = ''; $('dNew').showModal(); };
-  $('dNew').onclose = () => { if ($('dNew').returnValue !== 'ok') return; const old = doc; load({ v: 1, uid: uid(), name: $('nName').value.trim() || '새 지도', cols: num($('nCols'), 24), rows: num($('nRows'), 16), base: $('nBase').value, seed: Math.random() * 1e6 | 0, density: 1, strokes: [] }); past = [old]; $('undo').disabled = false; $('hint').hidden = true; };
+  $('dNew').onclose = () => { if ($('dNew').returnValue !== 'ok') return; const old = doc; load({ v: 1, uid: uid(), name: $('nName').value.trim() || '새 지도', cols: num($('nCols'), 24), rows: num($('nRows'), 16), base: $('nBase').value, seed: Math.random() * 1e6 | 0, density: 1, strokes: [] }); past = [old]; $('undo').disabled = false; $('hint').hidden = true; edited(); };
   $('openSet').onclick = () => { $('sName').value = doc.name; $('sBase').value = doc.base; $('sDen').value = doc.density; $('dSet').showModal(); };
   $('sName').onchange = e => commit({ ...doc, name: e.target.value.trim() || doc.name });
   $('sBase').onchange = e => commit({ ...doc, base: e.target.value });
@@ -216,11 +216,70 @@
   $('savePkg').onclick = e => run(e.target, '파일을 만드는 중입니다.', async () => { const b = new Blob([JSON.stringify(await pack())], { type: 'application/json' }); await save(fname() + '.drawmap.json', b); return `저장했습니다 (${(b.size / 1048576).toFixed(1)}MB). Foundry 장면 탭의 '펜 지도 파일 가져오기'로 여세요.`; });
   $('saveImg').onclick = e => run(e.target, '그림을 만드는 중입니다.', async () => { await ready(); await save(fname() + '.jpg', await blobOf(flat(), 'image/jpeg', .92)); return '그림을 저장했습니다.'; });
   $('openPkg').onclick = () => $('file').click();
-  $('file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const j = JSON.parse(await f.text()), d = j.doc || j; if (!valid(d)) throw 0; load(d); $('dOut').close(); $('hint').hidden = true; } catch (x) { say('이 앱에서 저장한 지도 파일이 아닙니다.'); } };
-  if (embed) {
-    $('apply').hidden = false; $('savePkg').classList.remove('go');
-    $('apply').onclick = e => run(e.target, 'Foundry에 장면을 만드는 중입니다.', async () => { const pkg = await pack(); return new Promise(ok => { const h = m => { if (m.origin === location.origin && m.source === parent && m.data?.type === 'drawmap-result') { removeEventListener('message', h); ok(m.data.text); } }; addEventListener('message', h); parent.postMessage({ type: 'drawmap-scene', pkg }, location.origin); }); });
-    addEventListener('message', m => { if (m.origin === location.origin && m.source === parent && m.data?.type === 'drawmap-load' && valid(m.data.doc)) { load(m.data.doc); $('hint').hidden = true; } });
+  $('file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const j = JSON.parse(await f.text()), d = j.doc || j; if (!valid(d)) throw 0; load(d.uid ? d : { ...d, uid: uid() }); edited(); $('dOut').close(); $('hint').hidden = true; } catch (x) { say('이 앱에서 저장한 지도 파일이 아닙니다.'); } };
+
+  // ------------------------------------------------ 지도 서버 (없으면 이 기기에만 저장)
+  const srv = { on: false, token: null, revs: {}, timer: 0, busy: null };
+  const LS = { get(k, n) { try { return JSON.parse(localStorage.getItem('drawmap.' + k)) ?? n; } catch (e) { return n; } }, set(k, v) { try { localStorage.setItem('drawmap.' + k, JSON.stringify(v)); } catch (e) { /* 무시 */ } } };
+  const state = t => { $('state').textContent = t; };
+  async function api(path, method = 'GET', data) {
+    let r; try { r = await fetch('api/' + path, { method, headers: { ...(srv.token && { Authorization: 'Bearer ' + srv.token }), ...(data && { 'Content-Type': 'application/json' }) }, body: data && JSON.stringify(data) }); }
+    catch (e) { throw Object.assign(new Error('서버에 연결할 수 없습니다.'), { code: 0 }); }
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || '서버 오류입니다.'), { code: r.status, rev: j.rev }); return j;
+  }
+  function askLogin(setup) {         // 맞을 때까지 창을 닫지 않는다. '나중에'를 누르면 이 기기에만 저장
+    return new Promise(ok => {
+      $('lTitle').textContent = setup ? '비밀번호 정하기' : '로그인'; $('lInfo').textContent = setup ? '이 서버를 처음 쓰는 것 같습니다. 8자 이상으로 정하세요. Foundry에서도 같은 비밀번호를 씁니다.' : '지도 서버의 비밀번호를 입력하세요.';
+      $('lPw').value = ''; $('lPw').autocomplete = setup ? 'new-password' : 'current-password'; $('lMsg').textContent = '';
+      const end = v => { $('lForm').onsubmit = $('lLater').onclick = null; $('dLogin').close(); ok(v); };
+      $('dLogin').oncancel = e => e.preventDefault(); $('lLater').onclick = () => end(false);
+      $('lForm').onsubmit = async e => { e.preventDefault(); try { srv.token = (await api('login', 'POST', { password: $('lPw').value })).token; LS.set('token', srv.token); end(true); } catch (x) { $('lMsg').textContent = x.message; } };
+      if (!$('dLogin').open) $('dLogin').showModal();
+    });
+  }
+  let asking = null;
+  async function call(...a) {        // 로그인이 풀렸으면 다시 로그인하고 한 번 더
+    try { return await api(...a); } catch (e) { if (e.code !== 401) throw e; asking ??= api('info').then(i => askLogin(i.setup)).finally(() => { asking = null; }); if (!await asking) throw new Error('로그인하지 않아 이 기기에만 저장했습니다.'); return api(...a); }
+  }
+  function thumb() { const c = document.createElement('canvas'), k = 320 / Math.max(ground.width, ground.height); c.width = Math.round(ground.width * k); c.height = Math.round(ground.height * k); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(ground, 0, 0, c.width, c.height); x.drawImage(canopy, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .8); }
+  function flush(force) {            // 저장은 한 번에 하나씩, 저장하는 동안 바뀐 것은 이어서 다시
+    clearTimeout(srv.timer); srv.timer = 0;
+    return srv.busy = (srv.busy || Promise.resolve()).catch(() => {}).then(async () => {
+      if (!srv.on || !doc.uid || (!force && !LS.get('unsaved'))) return; state('저장 중'); await ready(); const d = doc;
+      try { srv.revs[d.uid] = (await call('maps/' + d.uid, 'PUT', { doc: d, rev: srv.revs[d.uid] || 0, thumb: thumb(), force: force === 'mine' })).rev; }
+      catch (e) { state(e.code === 409 ? '충돌' : '이 기기에만 저장됨'); if (e.code === 409) { $('dClash').showModal(); } throw e; }
+      LS.set('revs', srv.revs); if (doc === d) { LS.set('unsaved', false); state('저장됨'); } else edited();
+    });
+  }
+  async function openMap(id) { const m = await call('maps/' + id); if (!valid(m.doc)) throw new Error('이 지도를 열 수 없습니다.'); srv.revs[id] = m.rev; LS.set('revs', srv.revs); LS.set('unsaved', false); load(m.doc); $('hint').hidden = true; state('저장됨'); }
+  $('dClash').onclose = async () => { const v = $('dClash').returnValue; $('dClash').returnValue = ''; try { if (v === 'mine') await flush('mine'); else if (v === 'theirs') await openMap(doc.uid); } catch (e) { state(e.message); } };
+  async function showList() {
+    const box = $('list'); box.textContent = '불러오는 중입니다.'; if (!$('dList').open) $('dList').showModal();
+    try {
+      await flush().catch(() => {}); const all = await call('maps'); box.textContent = all.length ? '' : '저장한 지도가 없습니다.';
+      for (const m of all) {
+        const row = document.createElement('div'), open = document.createElement('button'), del = document.createElement('button'), img = new Image(), t = document.createElement('span'), s = document.createElement('small');
+        if (m.thumb) img.src = m.thumb; img.alt = ''; t.textContent = m.name; s.textContent = `${m.cols}×${m.rows}칸, ${new Date(m.updated).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}${m.sent ? ', Foundry로 보냄' : ''}`; t.append(s); open.type = del.type = 'button'; open.append(img, t);
+        open.onclick = async () => { try { await openMap(m.id); $('dList').close(); } catch (e) { s.textContent = e.message; } };
+        del.textContent = '삭제'; del.onclick = async () => { if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = '정말 삭제'; setTimeout(() => { delete del.dataset.sure; del.textContent = '삭제'; }, 4000); return; } try { await call('maps/' + m.id, 'DELETE'); delete srv.revs[m.id]; LS.set('revs', srv.revs); row.remove(); } catch (e) { s.textContent = e.message; } };
+        row.append(open, del); box.append(row);
+      }
+    } catch (e) { box.textContent = e.message; }
+  }
+  $('openList').onclick = showList;
+  $('apply').onclick = e => run(e.target, 'Foundry로 보내는 중입니다.', async () => { if (!doc.uid) { setDoc({ ...doc, uid: uid() }); } await flush(true); const p = await pack(); await call('maps/' + p.uid + '/scene', 'PUT', p); return '보냈습니다. Foundry에 GM으로 접속해 있으면 적용할지 묻는 창이 뜹니다.'; });
+  async function connect() {
+    let i; try { i = await api('info'); } catch (e) { return; } if (!i.version) return;      // 서버 없이 연 화면
+    srv.on = true; srv.token = LS.get('token'); srv.revs = LS.get('revs', {});
+    for (const id of ['openList', 'apply', 'state']) $(id).hidden = false; $('savePkg').classList.remove('go');
+    edited = () => { LS.set('unsaved', true); state('저장 대기'); clearTimeout(srv.timer); srv.timer = setTimeout(() => flush().catch(() => {}), 1500); };
+    try {
+      if (i.setup || !srv.token) { if (!await askLogin(i.setup)) { state('이 기기에만 저장됨'); return; } }
+      if (doc.uid && LS.get('unsaved')) await flush();
+      else if (doc.uid) { try { const m = await call('maps/' + doc.uid); if (m.rev !== srv.revs[doc.uid] && !LS.get('unsaved')) await openMap(doc.uid); else if (!LS.get('unsaved')) state('저장됨'); } catch (e) { if (e.code !== 404) throw e; delete srv.revs[doc.uid]; LS.set('revs', srv.revs); state('서버에 없는 지도'); } }
+      else state('연결됨');
+    } catch (e) { if (e.code !== 409) state('이 기기에만 저장됨'); }
+    addEventListener('online', () => flush().catch(() => {})); document.addEventListener('visibilitychange', () => { if (srv.timer) flush().catch(() => {}); });
   }
 
   // ------------------------------------------------ 시작
@@ -228,7 +287,7 @@
     makePool(); resize(); let s = d?.doc; if (!valid(s)) try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) { s = null; }
     const own = valid(s); load(own ? s : SAMPLE); $('hint').hidden = own && !!s.uid; setTool('area'); setTerrain('water');
     new ResizeObserver(() => { resize(); }).observe($('stage')); let w0 = innerWidth; addEventListener('resize', () => { if (innerWidth !== w0) { w0 = innerWidth; resize(); fit(); } });
-    if (embed) parent.postMessage({ type: 'drawmap-ready' }, location.origin);
+    connect();
   }
   const hot = window.claude?.hot; hot?.ready ? hot.ready(start) : start(hot?.data);
 }

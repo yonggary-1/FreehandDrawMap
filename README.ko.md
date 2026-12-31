@@ -15,14 +15,20 @@ FreehandDrawMap(펜 지도 제작기)은 펜이나 손가락으로 경계를 그
 
 ## 실행 환경
 
-- Foundry VTT v13 또는 v14. 실제 Foundry가 아니라 API를 흉내 낸 환경에서만 시험했습니다.
+- 서버: Docker나 Node.js 22를 돌릴 수 있는 기기. 시놀로지 Container Manager에 맞춰 만들었습니다.
 - 브라우저: 최신 Safari, Chrome, Edge.
+- Foundry VTT (선택): v13 또는 v14. API를 흉내 낸 환경에서만 시험했습니다.
 
 ## 설치
 
-1. `drawmap-0.1.0.zip`을 풀어 `drawmap` 폴더를 Foundry의 `Data/modules` 폴더에 넣습니다.
-2. Foundry를 다시 시작하고 월드에서 모듈을 켭니다.
-3. 장면 탭의 버튼으로 에디터를 엽니다.
+1. `drawmap-server-0.2.0.zip`을 풀어 `drawmap-server` 폴더를 `docker` 공유 폴더에 올립니다.
+2. Container Manager에서 그 폴더로 프로젝트를 만들고, 들어 있는 `docker-compose.yml`을 사용합니다.
+3. `http://나스주소:30100`을 열고 비밀번호를 정합니다.
+4. Foundry에서는 `http://나스주소:30100/foundry/module.json`으로 모듈을 설치합니다.
+
+업데이트할 때 `data` 폴더는 지우지 마세요. 지도와 비밀번호가 들어 있습니다.
+
+> 서버의 포트를 공유기에서 외부로 열지 마세요. 암호화되지 않은 http로 통신합니다. 밖에서는 Tailscale 같은 VPN으로 접속하세요.
 
 ## 사용 방법
 
@@ -33,7 +39,7 @@ FreehandDrawMap(펜 지도 제작기)은 펜이나 손가락으로 경계를 그
 
 - `editor/core.js`: 지도 생성 알고리듬. 화면에 의존하지 않아 다른 환경으로 옮길 수 있습니다.
 - `editor/app.js`, `index.html`: 펜 입력, 화면, 저장
-- `scripts/`: Foundry 장면 만들기
+- `server.mjs`: 서버 (`node server.mjs`). `foundry/`: Foundry 모듈. `server/`: Docker용 파일. NAS용 묶음에서는 `server.mjs`, `editor/`, `foundry/`가 `app` 폴더에 들어갑니다.
 - 외부 라이브러리는 쓰지 않습니다.
 - 버전별 차이: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 

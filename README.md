@@ -15,14 +15,20 @@ The user interface is in Korean only.
 
 ## Requirements
 
-- Foundry VTT v13 or v14. Tested only against a mock of the Foundry API, not a real installation.
+- Server: any machine that runs Docker or Node.js 22. Written for Synology Container Manager.
 - Browser: a current Safari, Chrome or Edge.
+- Foundry VTT (optional): v13 or v14. Tested only against a mock of the Foundry API.
 
 ## Installation
 
-1. Unzip `drawmap-0.1.0.zip` and put the `drawmap` folder in Foundry's `Data/modules` folder.
-2. Restart Foundry and enable the module in your world.
-3. Open the editor from the buttons in the Scenes tab.
+1. Unzip `drawmap-server-0.2.0.zip` and upload the `drawmap-server` folder to the `docker` shared folder.
+2. In Container Manager, create a project from that folder with the included `docker-compose.yml`.
+3. Open `http://NAS-address:30100` and set a password.
+4. For Foundry, install the module from `http://NAS-address:30100/foundry/module.json`.
+
+When updating, keep the `data` folder: it holds your maps and password.
+
+> Do not open the server port to the internet. It uses plain, unencrypted http. From outside your home, connect through a VPN such as Tailscale.
 
 ## Usage
 
@@ -33,7 +39,7 @@ The user interface is in Korean only.
 
 - `editor/core.js`: the generation algorithm. It does not depend on the screen, so it can be ported to other platforms.
 - `editor/app.js`, `index.html`: pen input, display and saving.
-- `scripts/`: scene creation in Foundry.
+- `server.mjs`: the server (`node server.mjs`). `foundry/`: the Foundry module. `server/`: Docker files. In the NAS package, `server.mjs`, `editor/` and `foundry/` go in the `app` folder.
 - No third-party libraries are used.
 - Changes between versions: [CHANGELOG.md](CHANGELOG.md)
 
